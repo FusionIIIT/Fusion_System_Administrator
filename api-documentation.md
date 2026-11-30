@@ -325,7 +325,10 @@ Create/maintain ERP users. All require authentication;
 
 ### `POST /api/users/add-faculty/`
 Create a faculty user across the auth, extra-info, holds-designation and faculty
-tables. Password is generated server-side.
+tables, in one transaction: if any step fails nothing is saved, so the request
+can be corrected and sent again. A random password is generated server-side and
+emailed, with the username, to `<username>@iiitdmj.ac.in` once the account
+exists. The plaintext password is **never** returned in the response.
 
 Request body:
 
@@ -341,16 +344,25 @@ Request body:
 Response `201 Created`:
 ```json
 {
-  "message": "Faculty added successfully",
+  "message": "Faculty added. Login credentials were emailed to testfaculty@iiitdmj.ac.in.",
+  "email_sent": true,
+  "email_sent_to": "testfaculty@iiitdmj.ac.in",
   "auth_user_data": { "username": "testfaculty", "email": "testfaculty@iiitdmj.ac.in", "is_staff": false, "...": "..." },
   "extra_info_user_data": { "id": "testfaculty", "user_type": "faculty", "department": 51, "...": "..." },
   "holds_designation_user_data": { "designation": "3", "user": 5443, "working": 5443 },
   "globals_faculty_data": { "id": "testfaculty" }
 }
 ```
+If the email cannot be sent the account is still created: `email_sent` is
+`false` and `message` says to use Reset Password to email new credentials.
+
 Error `400 Bad Request` (missing fields):
 ```json
 { "error": "Missing required fields.", "missing_fields": ["designation"] }
+```
+Error `400 Bad Request` (a table rejected the data, e.g. the username exists):
+```json
+{ "message": "Error in adding user to auth user table", "data": { "username": ["A user with that username already exists."] } }
 ```
 
 ### `POST /api/users/add-staff/`
@@ -361,7 +373,9 @@ created with `is_staff = true` and the final key is `globals_staff_data`.
 Response `201 Created`:
 ```json
 {
-  "message": "Staff added successfully",
+  "message": "Staff added. Login credentials were emailed to teststaff@iiitdmj.ac.in.",
+  "email_sent": true,
+  "email_sent_to": "teststaff@iiitdmj.ac.in",
   "auth_user_data": { "username": "teststaff", "is_staff": true, "...": "..." },
   "extra_info_user_data": { "id": "teststaff", "user_type": "staff", "...": "..." },
   "holds_designation_user_data": { "designation": "46", "user": 5442, "working": 5442 },
