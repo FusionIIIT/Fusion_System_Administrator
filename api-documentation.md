@@ -327,14 +327,15 @@ Create/maintain ERP users. All require authentication;
 Create a faculty user across the auth, extra-info, holds-designation and faculty
 tables, in one transaction: if any step fails nothing is saved, so the request
 can be corrected and sent again. A random password is generated server-side and
-emailed, with the username, to `<username>@iiitdmj.ac.in` once the account
-exists. The plaintext password is **never** returned in the response.
+emailed, with the username, to the given `email` once the account exists. The
+plaintext password is **never** returned in the response.
 
 Request body:
 
 | Field | Type | Required | Description |
 |-------|------|----------|-------------|
-| `username` | string | Yes | Unique username (lower-cased; email becomes `<username>@iiitdmj.ac.in`). |
+| `username` | string | Yes | Unique username (lower-cased). |
+| `email` | string | Yes | The person's `@iiitdmj.ac.in` address (lower-cased; subdomains are refused). Must not already belong to another account: one address per username. Credentials are sent here. |
 | `first_name` | string | Yes | |
 | `last_name` | string | Yes | |
 | `sex` | string | Yes | `M` / `F` (first letter used). |
@@ -360,6 +361,10 @@ Error `400 Bad Request` (missing fields):
 ```json
 { "error": "Missing required fields.", "missing_fields": ["designation"] }
 ```
+Error `400 Bad Request` (email not an unused `@iiitdmj.ac.in` address):
+```json
+{ "message": "Email not accepted", "data": { "email": ["name@iiitdmj.ac.in is already used by name."] } }
+```
 Error `400 Bad Request` (a table rejected the data, e.g. the username exists):
 ```json
 { "message": "Error in adding user to auth user table", "data": { "username": ["A user with that username already exists."] } }
@@ -367,7 +372,7 @@ Error `400 Bad Request` (a table rejected the data, e.g. the username exists):
 
 ### `POST /api/users/add-staff/`
 Same request/response shape as `add-faculty` (required fields: `username`,
-`first_name`, `last_name`, `sex`, `designation`), except the auth user is
+`email`, `first_name`, `last_name`, `sex`, `designation`), except the auth user is
 created with `is_staff = true` and the final key is `globals_staff_data`.
 
 Response `201 Created`:

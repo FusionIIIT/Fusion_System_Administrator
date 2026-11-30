@@ -46,6 +46,7 @@ class AddStaffThenListTests(APITestCase):
             "last_name": "Staff",
             "sex": "Male",
             "designation": self.designation.id,
+            "email": f"{username}@iiitdmj.ac.in",
         }
         payload.update(overrides)
         return self.client.post(reverse("add_individual_staff"), payload, format="json")
@@ -91,6 +92,7 @@ class AddStaffThenListTests(APITestCase):
                 "last_name": "Faculty",
                 "sex": "Female",
                 "designation": self.designation.id,
+                "email": "zztest02@iiitdmj.ac.in",
             },
             format="json",
         )
