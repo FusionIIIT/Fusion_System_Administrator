@@ -38,3 +38,27 @@ export const creationErrorMessage = (error, label) => {
     }
     return `An error occurred while creating ${label.toLowerCase()}.`;
 };
+
+// Designations offered on Add Staff. Only Registrar is stored as a basic
+// 'staff' designation; the department office roles (CSE Staff, ECE Staff, ...)
+// and the academic section roles (acadadmin, Acad UG, ...) were created
+// without a category. So offer everything that is not a faculty or student
+// designation, grouped by what the name says, staff posts first.
+const STAFF_GROUPS = [
+    { label: 'Staff posts', test: (d) => d.category === 'staff' },
+    { label: 'Department office', test: (d) => / staff$/i.test(d.name) || /^deptadmin_/i.test(d.name) },
+    { label: 'Academic section', test: (d) => /acad/i.test(d.name) },
+    { label: 'Other roles', test: () => true },
+];
+
+export const staffDesignationOptions = (designations) => {
+    const groups = STAFF_GROUPS.map((g) => ({ group: g.label, items: [] }));
+    designations
+        .filter((d) => d.category !== 'faculty' && d.category !== 'student')
+        .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+        .forEach((d) => {
+            const index = STAFF_GROUPS.findIndex((g) => g.test(d));
+            groups[index].items.push({ value: `${d.id}`, label: d.name });
+        });
+    return groups.filter((g) => g.items.length > 0);
+};

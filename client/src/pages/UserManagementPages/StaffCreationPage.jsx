@@ -17,10 +17,10 @@ import {
 import { FaCheck, FaExclamationTriangle, FaTimes } from 'react-icons/fa';
 import { showNotification } from '@mantine/notifications';
 import { DateInput } from '@mantine/dates';
-import { getAllDesignations, getAllDepartments } from '../../api/Roles';
+import { getAllDepartments, getAllRoles } from '../../api/Roles';
 import { createStaff } from '../../api/Users';
 import PageHeader from '../../components/PageHeader/PageHeader';
-import { createdAccountNotification, creationErrorMessage, toApiDate } from './accountCreation';
+import { createdAccountNotification, creationErrorMessage, staffDesignationOptions, toApiDate } from './accountCreation';
 
 const StaffCreationPage = () => {
     const xIcon = <FaTimes style={{ width: rem(20), height: rem(20) }} />;
@@ -59,17 +59,7 @@ const StaffCreationPage = () => {
 
     const fetchStaffDesignations = async () => {
         try {
-            let all_designations = [];
-            const designationData = {
-                category: 'staff',
-                basic: true,
-            }
-            const response = await getAllDesignations(designationData);
-            console.log(response)
-            for(let i=0; i<response.length; i++){
-                all_designations[i] = {value: `${response[i].id}`, label: response[i].name}
-            }
-            setRoles(all_designations);
+            setRoles(staffDesignationOptions(await getAllRoles()));
         } catch {
             showNotification({
                 title: 'Error',
@@ -237,8 +227,10 @@ const StaffCreationPage = () => {
                     <Grid.Col span={{ base: 12, sm: 6 }}>
                         <Select
                             label="Designation"
-                            placeholder="Select designation"
+                            placeholder="Search or select designation"
                             data={roles}
+                            searchable
+                            nothingFoundMessage="No designation matches"
                             value={`${formValues.designation}`}
                             onChange={(value) => handleChange('designation', Number(value))}
                             required
