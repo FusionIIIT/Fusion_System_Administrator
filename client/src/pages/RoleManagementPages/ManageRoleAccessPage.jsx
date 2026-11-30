@@ -4,7 +4,6 @@ import {
   Text,
   Stack,
   Modal,
-  Select,
   Group,
   rem,
   Container,
@@ -13,6 +12,7 @@ import {
   Card,
   SimpleGrid,
 } from "@mantine/core";
+import { Select } from "../../components/HoverSelect/HoverSelect";
 import { notifications } from "@mantine/notifications";
 import axiosInstance from "../../context/axiosInstance";
 import { FaCheck, FaTimes } from 'react-icons/fa';

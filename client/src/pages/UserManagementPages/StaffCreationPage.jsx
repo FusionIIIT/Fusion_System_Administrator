@@ -1,7 +1,6 @@
 import { useState, useEffect } from 'react';
 import {
     TextInput,
-    Select,
     Button,
     Grid,
     Group,
@@ -16,6 +15,7 @@ import {
 } from '@mantine/core';
 import { FaCheck, FaTimes } from 'react-icons/fa';
 import { showNotification } from '@mantine/notifications';
+import { Select } from '../../components/HoverSelect/HoverSelect';
 import { DateInput } from '@mantine/dates';
 import { getAllDesignations, getAllDepartments } from '../../api/Roles';
 import { createStaff } from '../../api/Users';

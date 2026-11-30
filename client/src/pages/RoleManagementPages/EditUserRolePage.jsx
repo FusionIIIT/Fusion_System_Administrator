@@ -6,7 +6,6 @@ import {
   Modal,
   rem,
   TextInput,
-  MultiSelect,
   Container,
   Card,
   Grid,
@@ -16,6 +15,7 @@ import {
   ScrollArea,
   Paper,
 } from "@mantine/core";
+import { MultiSelect } from "../../components/HoverSelect/HoverSelect";
 import { notifications } from "@mantine/notifications";
 import axiosInstance from "../../context/axiosInstance";
 import { FaCheck, FaTimes } from 'react-icons/fa';

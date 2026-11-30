@@ -8,7 +8,6 @@ import {
   ScrollArea,
   Container,
   TextInput,
-  MultiSelect,
   Grid,
   Group,
   Loader,
@@ -16,6 +15,7 @@ import {
   Center,
   Divider,
 } from "@mantine/core";
+import { MultiSelect } from "../../components/HoverSelect/HoverSelect";
 import { debounce } from "lodash";
 import { VariableSizeList as List } from "react-window";
 import { fetchUsersByType } from "../../api/Users.jsx";

@@ -1,6 +1,7 @@
 /* eslint-disable react/prop-types */
 import { useMemo, useState } from "react";
-import { Button, Card, Grid, Group, NumberInput, Select, Stack, Text, Textarea, TextInput, ThemeIcon } from "@mantine/core";
+import { Button, Card, Grid, Group, NumberInput, Stack, Text, Textarea, TextInput, ThemeIcon } from "@mantine/core";
+import { Select } from "../../../components/HoverSelect/HoverSelect";
 import { DateInput } from "@mantine/dates";
 import { notifications } from "@mantine/notifications";
 import { addSingleStudent } from "../../../api/UpcomingBatches";

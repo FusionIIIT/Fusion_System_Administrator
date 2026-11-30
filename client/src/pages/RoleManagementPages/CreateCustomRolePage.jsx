@@ -10,8 +10,8 @@ import {
   TextInput,
   Progress,
   rem,
-  Select,
 } from "@mantine/core";
+import { Select } from "../../components/HoverSelect/HoverSelect";
 import { FaCheck, FaTimes } from 'react-icons/fa';
 import { notifications } from '@mantine/notifications';
 import { createCustomRole } from "../../api/Roles";

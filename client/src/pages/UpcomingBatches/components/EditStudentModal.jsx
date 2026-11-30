@@ -11,13 +11,13 @@ import {
   Modal,
   NumberInput,
   ScrollArea,
-  Select,
   Stack,
   Text,
   Textarea,
   TextInput,
   ThemeIcon,
 } from "@mantine/core";
+import { Select } from "../../../components/HoverSelect/HoverSelect";
 import { DateInput } from "@mantine/dates";
 import { notifications } from "@mantine/notifications";
 import { updateStudent } from "../../../api/UpcomingBatches";

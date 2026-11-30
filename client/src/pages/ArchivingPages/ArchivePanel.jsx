@@ -11,12 +11,12 @@ import {
   Modal,
   Pagination,
   Paper,
-  Select,
   Table,
   Tabs,
   Text,
   TextInput,
 } from "@mantine/core";
+import { Select } from "../../components/HoverSelect/HoverSelect";
 import { FaArchive, FaSearch, FaUndo, FaUserGraduate } from "react-icons/fa";
 import { notifications } from "@mantine/notifications";
 import PageHeader from "../../components/PageHeader/PageHeader";
