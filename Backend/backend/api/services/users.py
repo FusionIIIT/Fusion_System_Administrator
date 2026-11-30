@@ -5,8 +5,9 @@ import logging
 import secrets
 import string
 from django.contrib.auth.hashers import make_password
-from django.core.mail import send_mail
+from django.core.mail import EmailMultiAlternatives, send_mail
 from django.conf import settings
+from django.utils.html import escape
 from datetime import datetime
 from ..models import GlobalsDepartmentinfo, Batch, GlobalsDesignation, AuthUser
 from ..serializers import GlobalExtraInfoSerializer, GlobalsHoldsDesignationSerializer, StudentSerializer
@@ -128,7 +129,73 @@ def mail_to_user_single(student, password):
     )
     recipient_list = [settings.EMAIL_TEST_USER] if settings.EMAIL_TEST_MODE == 1 else [email]
     send_email(subject=subject, message=message, from_email=settings.EMAIL_HOST_USER, recipient_list=recipient_list)
-    
+
+
+FUSION_PORTAL_URL = "https://fusion.iiitdmj.ac.in"
+
+
+def send_account_credentials_email(user, password, account_type):
+    """Email a new faculty/staff account its username and password.
+
+    Mirrors the credentials email Fusion sends to an upcoming batch: an HTML
+    message with a plain-text fallback, sent to the account's institute email.
+    Returns True when the message was handed to the mail server. A failure is
+    logged (without the password) and reported as False, so the caller can tell
+    the operator to send fresh credentials with Reset Password.
+    """
+    # Exactly as stored: Fusion's login looks the username up as typed.
+    username = user.username
+    name = escape(f"{user.first_name} {user.last_name}".strip() or username)
+    support = settings.EMAIL_HOST_USER
+    subject = f"FUSION - Login Credentials - {username}"
+    text = (
+        f"Dear {user.first_name or username},\n\n"
+        f"Your {account_type} account on the Fusion ERP Portal at PDPM IIITDM "
+        "Jabalpur has been created.\n\n"
+        f"  URL      : {FUSION_PORTAL_URL}\n"
+        f"  Username : {username}\n"
+        f"  Password : {password}\n\n"
+        "Please log in and change your password.\n\n"
+        f"For any login issue, contact {support}\n\n"
+        "Regards,\n"
+        "Fusion Development Team\n"
+        "PDPM IIITDM Jabalpur\n"
+    )
+    html = f"""<html>
+<body style="font-family: Arial, sans-serif; line-height: 1.6; color: #333;">
+  <div style="max-width: 600px; margin: 0 auto; padding: 20px;">
+    <div style="background-color: #f8f9fa; padding: 20px; border-radius: 8px; margin-bottom: 20px;">
+      <h2 style="color: #007bff; margin-top: 0;">Welcome to FUSION Portal</h2>
+      <p style="font-size: 16px; margin-bottom: 0;">PDPM IIITDM Jabalpur</p>
+    </div>
+    <p>Dear <strong>{name}</strong>,</p>
+    <p>Your {account_type} account on FUSION has been created. Please find your login credentials below:</p>
+    <div style="background-color: #e3f2fd; padding: 20px; border-left: 4px solid #2196f3; margin: 20px 0; border-radius: 4px;">
+      <p style="margin: 8px 0;"><strong>URL:</strong> <a href="{FUSION_PORTAL_URL}" style="color: #1976d2;">{FUSION_PORTAL_URL}</a></p>
+      <p style="margin: 8px 0;"><strong>Username:</strong> <code style="background-color: #f5f5f5; padding: 4px 8px; border-radius: 3px; font-family: monospace;">{escape(username)}</code></p>
+      <p style="margin: 8px 0;"><strong>Password:</strong> <code style="background-color: #fff3cd; padding: 4px 8px; border-radius: 3px; font-family: monospace; color: #856404; border: 1px solid #ffeaa7;">{escape(password)}</code></p>
+    </div>
+    <p>Please log in and change your password.</p>
+    <div style="background-color: #d4edda; padding: 15px; border-left: 4px solid #28a745; margin: 20px 0; border-radius: 4px;">
+      <p style="margin: 0; color: #155724;">For any login issue, contact <a href="mailto:{escape(support)}" style="color: #155724;">{escape(support)}</a></p>
+    </div>
+    <p style="margin-top: 30px;">Best regards,<br><strong>Fusion Development Team</strong><br>PDPM IIITDM Jabalpur</p>
+    <p style="font-size: 12px; color: #6c757d; text-align: center;">This is an automated message from FUSION. Please do not reply to this email.</p>
+  </div>
+</body>
+</html>"""
+    message = EmailMultiAlternatives(
+        subject=subject, body=text, from_email=support, to=[user.email]
+    )
+    message.attach_alternative(html, "text/html")
+    try:
+        message.send()
+    except Exception:
+        logger.exception("Failed to send credentials email for %s", username)
+        return False
+    return True
+
+
 def mail_to_user(created_users):
     if not created_users:
         return

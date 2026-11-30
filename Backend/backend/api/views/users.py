@@ -1,6 +1,7 @@
 import csv
 import datetime
 import logging
+from django.db import IntegrityError, router, transaction
 from django.http import HttpResponse
 from django.db.models import Max, Q
 from django.db.models.functions import Upper
@@ -14,7 +15,7 @@ from rest_framework.views import APIView
 from ..models import GlobalsDesignation, GlobalsHoldsdesignation, GlobalsModuleaccess, AuthUser, Batch, Student, GlobalsDepartmentinfo, Programme, GlobalsFaculty, Staff
 from ..serializers import GlobalExtraInfoSerializer, GlobalsDesignationSerializer, GlobalsModuleaccessSerializer, AuthUserSerializer, GlobalsHoldsDesignationSerializer, StudentSerializer, GlobalsFacultySerializer, GlobalsDepartmentinfoSerializer, BatchSerializer, ProgrammeSerializer, StaffSerializer, ViewStudentsWithFiltersSerializer, ViewStaffWithFiltersSerializer, ViewFacultyWithFiltersSerializer
 from io import StringIO
-from ..services.users import create_password, generate_random_password, send_email, mail_to_user, configure_password_mail, add_user_extra_info, add_user_designation_info, add_student_info
+from ..services.users import create_password, generate_random_password, send_email, mail_to_user, configure_password_mail, add_user_extra_info, add_user_designation_info, add_student_info, send_account_credentials_email
 from django.contrib.auth.hashers import make_password
 from backend.settings import EMAIL_TEST_ARRAY
 from django.conf import settings
@@ -66,197 +67,137 @@ def reset_password(request):
     except Exception as e:
         return Response({"error": str(e)}, status=status.HTTP_500_INTERNAL_SERVER_ERROR)
 
-@api_view(['POST'])
-@permission_classes([IsAdminUser])
-def add_individual_staff(request):
+class _RollBack(Exception):
+    """Carries an error response out of the transaction, so every row written
+    before the failing step is rolled back with it."""
+
+    def __init__(self, response):
+        super().__init__()
+        self.response = response
+
+
+def _save_or_roll_back(serializer, table):
+    if serializer.is_valid():
+        return serializer.save()
+    raise _RollBack(Response({
+        "message": f"Error in adding user to {table} table",
+        "data": serializer.errors,
+    }, status=status.HTTP_400_BAD_REQUEST))
+
+
+def _create_employee(data, user_type):
+    """Create a faculty or staff account and email its login credentials.
+
+    The auth user, extra info, designation and faculty/staff rows are written in
+    one transaction: a failure at any step leaves nothing behind, so the
+    operator can correct the form and submit again. Only after the account
+    exists are the credentials emailed to <username>@iiitdmj.ac.in. The
+    password is never returned in the response.
+    """
+    is_staff_account = user_type == "staff"
+    label = "Staff" if is_staff_account else "Faculty"
+    profile_serializer_class = StaffSerializer if is_staff_account else GlobalsFacultySerializer
+
     required_fields = ["username", "first_name", "last_name", "sex", "designation"]
-    data = request.data
     missing_fields = [field for field in required_fields if field not in data or not data[field]]
     if missing_fields:
         return Response({
             "error": "Missing required fields.",
             "missing_fields": missing_fields
         }, status=status.HTTP_400_BAD_REQUEST)
+
+    username = data['username'].strip().lower()
     user_password = create_password(data)
     auth_user_data = {
         "password": make_password(user_password),
-        "username": data['username'].lower(),
+        "username": username,
         "first_name": data['first_name'].lower().capitalize(),
         "last_name": data.get('last_name').lower().capitalize(),
-        "email": f"{data['username'].lower()}@iiitdmj.ac.in",
-        "is_staff": True,
+        "email": f"{username}@iiitdmj.ac.in",
+        "is_staff": is_staff_account,
         "is_superuser": False,
         "is_active": True,
         "date_joined": datetime.datetime.now().strftime("%Y-%m-%d"),
     }
-    auth_serializer = AuthUserSerializer(data=auth_user_data)
-    user = None
-    if auth_serializer.is_valid():
-        user = auth_serializer.save()
-    else:
+
+    try:
+        with transaction.atomic(using=router.db_for_write(AuthUser)):
+            user = _save_or_roll_back(AuthUserSerializer(data=auth_user_data), "auth user")
+
+            default_department = GlobalsDepartmentinfo.objects.get(name='CSE').id
+            extra_info_data = {
+                'id': username,
+                'title': data.get('title') if data.get('title') else 'Mr.' if data['sex'][0].upper() == 'M' else 'Ms.',
+                'sex': data['sex'][0].upper(),
+                'date_of_birth': data.get("dob") if data.get("dob") else "2025-01-01",
+                'user_status': "PRESENT",
+                'address': data.get("address") if data.get("address") else "NA",
+                'phone_no': data.get("phone") if data.get("phone") else 9999999999,
+                'about_me': "NA",
+                'user_type': user_type,
+                'profile_picture': None,
+                'date_modified': datetime.datetime.now().strftime("%Y-%m-%d"),
+                'department': data.get("department") if data.get("department") else default_department,
+                'user': user.id,
+            }
+            extra_info = _save_or_roll_back(
+                GlobalExtraInfoSerializer(data=extra_info_data), "globals extra info"
+            )
+
+            holds_designation_data = {
+                'designation': data.get('designation'),
+                'user': user.id,
+                'working': user.id,
+            }
+            _save_or_roll_back(
+                GlobalsHoldsDesignationSerializer(data=holds_designation_data),
+                "globals holds designation",
+            )
+
+            profile_data = {'id': extra_info.id}
+            _save_or_roll_back(
+                profile_serializer_class(data=profile_data), f"globals {user_type}"
+            )
+    except _RollBack as failure:
+        return failure.response
+    except IntegrityError:
+        logger.exception("Could not create %s account %s", user_type, username)
         return Response({
-            "message": "Error in adding user to auth user table",
-            "data": auth_serializer.errors
+            "message": f"Could not add {user_type} {username}: a record for this username already exists.",
         }, status=status.HTTP_400_BAD_REQUEST)
 
-    default_department = GlobalsDepartmentinfo.objects.get(name='CSE').id
-    extra_info_data = {
-        'id': data['username'].lower(),
-        'title': data.get('title') if data.get('title') else 'Mr.' if data['sex'][0].upper() == 'M' else 'Ms.',
-        'sex': data['sex'][0].upper(),
-        'date_of_birth': data.get("dob") if data.get("dob") else "2025-01-01",
-        'user_status': "PRESENT",
-        'address': data.get("address") if data.get("address") else "NA",
-        'phone_no': data.get("phone") if data.get("phone") else 9999999999,
-        'about_me': "NA",
-        'user_type': 'staff',
-        'profile_picture': None,
-        'date_modified': datetime.datetime.now().strftime("%Y-%m-%d"),
-        'department': data.get("department") if data.get("department") else default_department,
-        'user': user.id,
-    }
-    extra_info_serializer = GlobalExtraInfoSerializer(data=extra_info_data)
-    extra_info = None
-    if extra_info_serializer.is_valid():
-        extra_info = extra_info_serializer.save()
+    email_sent = send_account_credentials_email(user, user_password, user_type)
+    if email_sent:
+        message = f"{label} added. Login credentials were emailed to {user.email}."
     else:
-        return Response({
-            "message": "Error in adding user to globals extra info table",
-            "data": extra_info_serializer.errors
-        }, status=status.HTTP_400_BAD_REQUEST)
-
-    holds_designation_data = {
-        'designation' : data.get('designation'),
-        'user' : user.id,
-        'working' : user.id,
-    }
-    holds_designation_serializer = GlobalsHoldsDesignationSerializer(data=holds_designation_data)
-    if holds_designation_serializer.is_valid():
-        holds_designation_serializer.save()
-    else:
-        return Response({
-            "message": "Error in adding user to globals holds designation table",
-            "data": holds_designation_serializer.errors
-        }, status=status.HTTP_400_BAD_REQUEST)
-    
-    staff_id = extra_info.id
-    staff_data = {
-        'id' : staff_id,
-    }
-
-    staff_serializer = StaffSerializer(data=staff_data)
-    if staff_serializer.is_valid():
-        staff_serializer.save()
-    else:
-        return Response({
-            "message": "Error in adding user to globals staff table",
-            "data": staff_serializer.errors
-        }, status=status.HTTP_400_BAD_REQUEST)
+        message = (
+            f"{label} added, but the credentials email to {user.email} could not be sent. "
+            "Use Reset Password to email new credentials."
+        )
 
     auth_user_data.pop("password", None)  # never expose the password hash in the response
     return Response({
-        "message": "Staff added successfully",
+        "message": message,
+        "email_sent": email_sent,
+        "email_sent_to": user.email,
         "auth_user_data": auth_user_data,
         "extra_info_user_data": extra_info_data,
         "holds_designation_user_data": holds_designation_data,
-        "globals_staff_data": staff_data,
+        f"globals_{user_type}_data": profile_data,
     }, status=status.HTTP_201_CREATED)
+
+
+@api_view(['POST'])
+@permission_classes([IsAdminUser])
+def add_individual_staff(request):
+    return _create_employee(request.data, "staff")
+
 
 @api_view(['POST'])
 @permission_classes([IsAdminUser])
 def add_individual_faculty(request):
-    required_fields = ["username", "first_name", "last_name", "sex", "designation"]
-    data = request.data
-    missing_fields = [field for field in required_fields if field not in data or not data[field]]
-    if missing_fields:
-        return Response({
-            "error": "Missing required fields.",
-            "missing_fields": missing_fields
-        }, status=status.HTTP_400_BAD_REQUEST)
-    user_password = create_password(data)
-    auth_user_data = {
-        "password": make_password(user_password),
-        "username": data['username'].lower(),
-        "first_name": data['first_name'].lower().capitalize(),
-        "last_name": data.get('last_name').lower().capitalize(),
-        "email": f"{data['username'].lower()}@iiitdmj.ac.in",
-        "is_staff": False,
-        "is_superuser": False,
-        "is_active": True,
-        "date_joined": datetime.datetime.now().strftime("%Y-%m-%d"),
-    }
-    auth_serializer = AuthUserSerializer(data=auth_user_data)
-    user = None
-    if auth_serializer.is_valid():
-        user = auth_serializer.save()
-    else:
-        return Response({
-            "message": "Error in adding user to auth user table",
-            "data": auth_serializer.errors
-        }, status=status.HTTP_400_BAD_REQUEST)
+    return _create_employee(request.data, "faculty")
 
-    default_department = GlobalsDepartmentinfo.objects.get(name='CSE').id
-    extra_info_data = {
-        'id': data['username'].lower(),
-        'title': data.get('title') if data.get('title') else 'Mr.' if data['sex'][0].upper() == 'M' else 'Ms.',
-        'sex': data['sex'][0].upper(),
-        'date_of_birth': data.get("dob") if data.get("dob") else "2025-01-01",
-        'user_status': "PRESENT",
-        'address': data.get("address") if data.get("address") else "NA",
-        'phone_no': data.get("phone") if data.get("phone") else 9999999999,
-        'about_me': "NA",
-        'user_type': 'faculty',
-        'profile_picture': None,
-        'date_modified': datetime.datetime.now().strftime("%Y-%m-%d"),
-        'department': data.get("department") if data.get("department") else default_department,
-        'user': user.id,
-    }
-    extra_info_serializer = GlobalExtraInfoSerializer(data=extra_info_data)
-    extra_info = None
-    if extra_info_serializer.is_valid():
-        extra_info = extra_info_serializer.save()
-    else:
-        return Response({
-            "message": "Error in adding user to globals extra info table",
-            "data": extra_info_serializer.errors
-        }, status=status.HTTP_400_BAD_REQUEST)
-
-    holds_designation_data = {
-        'designation' : data.get('designation'),
-        'user' : user.id,
-        'working' : user.id,
-    }
-    holds_designation_serializer = GlobalsHoldsDesignationSerializer(data=holds_designation_data)
-    if holds_designation_serializer.is_valid():
-        holds_designation_serializer.save()
-    else:
-        return Response({
-            "message": "Error in adding user to globals holds designation table",
-            "data": holds_designation_serializer.errors
-        }, status=status.HTTP_400_BAD_REQUEST)
-    
-    faculty_id = extra_info.id
-    faculty_data = {
-        'id' : faculty_id,
-    }
-
-    faculty_serializer = GlobalsFacultySerializer(data=faculty_data)
-    if faculty_serializer.is_valid():
-        faculty_serializer.save()
-    else:
-        return Response({
-            "message": "Error in adding user to globals faculty table",
-            "data": faculty_serializer.errors
-        }, status=status.HTTP_400_BAD_REQUEST)
-
-    auth_user_data.pop("password", None)  # never expose the password hash in the response
-    return Response({
-        "message": "Faculty added successfully",
-        "auth_user_data": auth_user_data,
-        "extra_info_user_data": extra_info_data,
-        "holds_designation_user_data": holds_designation_data,
-        "globals_faculty_data": faculty_data,
-    }, status=status.HTTP_201_CREATED)
 
 @api_view(['POST'])
 @permission_classes([IsAdminUser])
