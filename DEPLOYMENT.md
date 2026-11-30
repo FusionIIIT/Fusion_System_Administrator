@@ -6,8 +6,9 @@ It needs no change to the main Fusion app.
 
 Two moving parts:
 
-- **Backend** — a Django/DRF app served by **gunicorn on `127.0.0.1:8001`**, managed by the
-  **systemd unit `fusion-sysadmin`**. It talks to two Postgres databases (see below).
+- **Backend** — a Django/DRF app served by **gunicorn on a Unix socket,
+  `Backend/sysadmin.sock`** (no TCP port), managed by the **systemd unit `fusion-sysadmin`**.
+  nginx forwards `/sysadmin/api/` to that socket. It talks to two Postgres databases (see below).
 - **Frontend** — a **static Vite build** (`client/dist/`) served by nginx under `/sysadmin/`.
 
 The mount path is a single knob — the Vite `base` (`APP_BASE_PATH`). The React Router
@@ -19,7 +20,8 @@ The mount path is a single knob — the Vite `base` (`APP_BASE_PATH`). The React
 
 ```
 https://fusion.iiitdmj.ac.in/sysadmin/        -> client/dist  (nginx static)
-https://fusion.iiitdmj.ac.in/sysadmin/api/    -> 127.0.0.1:8001  (gunicorn, systemd: fusion-sysadmin)
+https://fusion.iiitdmj.ac.in/sysadmin/api/    -> unix:~/Fusion_System_Administrator/Backend/sysadmin.sock
+                                                 (gunicorn, systemd: fusion-sysadmin)
 
 Databases (Postgres):
   fusion_newui_prod   default    -> managed=False ERP tables (shared with main Fusion)
@@ -75,13 +77,23 @@ npm run build                          # reads APP_BASE_PATH=/sysadmin/ from the
 cd ..
 ```
 
-Then **hard-refresh** the browser (Ctrl/Cmd+Shift+R) — the old `index.html` may be cached.
+Then reload the browser. nginx sends `/sysadmin/` with `Cache-Control: no-cache`, so a
+normal reload fetches the new build.
 
-**Verify:**
+**Verify** (on the server):
 ```bash
-curl -s -o /dev/null -w "%{http_code}\n" https://fusion.iiitdmj.ac.in/sysadmin/login   # 200
-sudo systemctl status fusion-sysadmin --no-pager
+systemctl is-active fusion-sysadmin                                      # active
+ls -l ~/Fusion_System_Administrator/Backend/sysadmin.sock                # srwxrwxrwx fusion www-data
+# The API through nginx. The box may not reach its own public address, so
+# go to 127.0.0.1 with the site's Host header:
+curl -sk -o /dev/null -w "%{http_code}\n" -H "Host: fusion.iiitdmj.ac.in" \
+  https://127.0.0.1/sysadmin/api/view-roles/                            # 401 (up; wants a login)
+curl -sk -o /dev/null -w "%{http_code}\n" -H "Host: fusion.iiitdmj.ac.in" \
+  https://127.0.0.1/sysadmin/login                                       # 200 (SPA)
 ```
+There is no TCP port to curl: `127.0.0.1:8001` gives `000`. A bare `/sysadmin/api/` is a
+`404` from Django (no route at the API root), not a failure; use a real endpoint as above.
+A `502` from nginx means the socket is missing or gunicorn is down.
 If an API call fails after a backend change, check the log: `sudo journalctl -u fusion-sysadmin -n 80 --no-pager`.
 
 ### Fork sync
@@ -157,23 +169,34 @@ cd Backend/backend
 python manage.py migrate --database=system_db          # build system_db schema (tool tables)
 python manage.py createsuperuser --database=system_db  # create an operator account
 ```
-Run it under systemd — `/etc/systemd/system/fusion-sysadmin.service`:
+Run it under systemd — `/etc/systemd/system/fusion-sysadmin.service` (as on fusion-vm,
+plus the system directories on `PATH`; see below):
 ```ini
 [Unit]
-Description=Fusion System Administrator (Django/gunicorn)
-After=network.target postgresql.service
+Description=Fusion System Administrator Django Server
+After=network.target
 
 [Service]
 User=fusion
-Group=fusion
+Group=www-data
 WorkingDirectory=/home/fusion/Fusion_System_Administrator/Backend/backend
-ExecStart=/home/fusion/Fusion_System_Administrator/venv/bin/gunicorn backend.wsgi:application --bind 127.0.0.1:8001 --workers 3
-Restart=on-failure
-RestartSec=3
+Environment="PATH=/home/fusion/Fusion_System_Administrator/venv/bin:/usr/local/bin:/usr/bin:/bin"
+ExecStart=/home/fusion/Fusion_System_Administrator/venv/bin/gunicorn \
+    --workers 3 \
+    --bind unix:/home/fusion/Fusion_System_Administrator/Backend/sysadmin.sock \
+    backend.wsgi:application
+Restart=always
+RestartSec=5
 
 [Install]
 WantedBy=multi-user.target
 ```
+- **`Group=www-data`** makes the socket `fusion:www-data`, so nginx (which runs as
+  `www-data`) can connect to it. gunicorn creates the socket on start and removes it on stop.
+- **`PATH` must include the system directories.** Backup and restore run `pg_dump` and
+  `pg_restore` by name, and `Environment="PATH=..."` *replaces* the PATH. With only the
+  venv's `bin` on it, they are not found. After changing the unit:
+  `sudo systemctl daemon-reload && sudo systemctl restart fusion-sysadmin`.
 ```bash
 sudo systemctl daemon-reload
 sudo systemctl enable --now fusion-sysadmin
@@ -219,22 +242,36 @@ npm run build                 # emits client/dist/ referencing /sysadmin/assets/
 ```
 
 ### 5. nginx — add to the existing `fusion.iiitdmj.ac.in` server block
+As in `/etc/nginx/sites-available/fusion` on fusion-vm:
 ```nginx
-# System Administrator — API
-location /sysadmin/api/ {
-    proxy_pass http://127.0.0.1:8001/api/;      # strips the /sysadmin prefix
+# Fusion System Administrator API
+location ^~ /sysadmin/api/ {
+    rewrite ^/sysadmin/api(.*)$ /api$1 break;     # strips the /sysadmin prefix
+    proxy_pass http://unix:/home/fusion/Fusion_System_Administrator/Backend/sysadmin.sock:;
     proxy_set_header Host $host;
-    proxy_set_header X-Forwarded-Proto $scheme;
+    proxy_set_header X-Real-IP $remote_addr;
     proxy_set_header X-Forwarded-For $proxy_add_x_forwarded_for;
+    proxy_set_header X-Forwarded-Proto https;
+    proxy_set_header X-Forwarded-Host $host;
+    proxy_redirect off;
+    proxy_set_header X-Script-Name /sysadmin/api;
+    proxy_read_timeout 600s;                      # backups/restores and large ERP reads
+    proxy_connect_timeout 600s;
 }
 
-# System Administrator — SPA (static build)
-location /sysadmin/ {
+# Fusion System Administrator SPA (static build)
+location ^~ /sysadmin/ {
+    add_header Cache-Control "no-cache" always;   # a new build is picked up on reload
     alias /home/fusion/Fusion_System_Administrator/client/dist/;
     try_files $uri $uri/ /sysadmin/index.html;
 }
 # ...existing main Fusion locations (/, /accounts/, /admin/, /api, ...) unchanged
 ```
+- `^~` keeps these prefixes ahead of the main app's regex `location`s (for example the
+  one that proxies `/api`), so `/sysadmin/api/...` is not sent to the main Fusion backend.
+- The trailing `:` in `proxy_pass http://unix:...sock:;` ends the socket path; the
+  rewritten URI (`/api/...`) is passed on as is.
+- Test and reload: `sudo nginx -t && sudo systemctl reload nginx`.
 Live at **`https://fusion.iiitdmj.ac.in/sysadmin/login`**.
 
 ---
@@ -250,4 +287,4 @@ Live at **`https://fusion.iiitdmj.ac.in/sysadmin/login`**.
 - **Upcoming Batches writes the shared ERP DB** (`fusion_newui_prod`): batches/students
   created there are the same records the main Fusion uses.
 - **To use a different mount path**, change `APP_BASE_PATH`, `AUTH_COOKIE_PATH`, and the two
-  nginx `location` blocks consistently.
+  nginx `location` blocks (including the `rewrite` and `X-Script-Name`) consistently.
