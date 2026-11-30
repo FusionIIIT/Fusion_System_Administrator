@@ -20,7 +20,7 @@ import { DateInput } from '@mantine/dates';
 import { getAllDepartments, getAllRoles } from '../../api/Roles';
 import { createStaff } from '../../api/Users';
 import PageHeader from '../../components/PageHeader/PageHeader';
-import { createdAccountNotification, creationErrorMessage, staffDesignationOptions, toApiDate } from './accountCreation';
+import { createdAccountNotification, creationErrorMessage, instituteEmailError, staffDesignationOptions, toApiDate } from './accountCreation';
 
 const StaffCreationPage = () => {
     const xIcon = <FaTimes style={{ width: rem(20), height: rem(20) }} />;
@@ -29,6 +29,7 @@ const StaffCreationPage = () => {
 
     const [formValues, setFormValues] = useState({
         username: '',
+        email: '',
         first_name: '',
         last_name: '',
         department: '',
@@ -94,6 +95,18 @@ const StaffCreationPage = () => {
     }
 
     const handleSubmit = async () => {
+        const emailError = instituteEmailError(formValues.email);
+        if (emailError) {
+            showNotification({
+                title: 'Error',
+                icon: xIcon,
+                position: "top-center",
+                withCloseButton: true,
+                message: emailError,
+                color: 'red',
+            });
+            return;
+        }
         try{
             setLoading(true)
             const result = await createStaff({
@@ -107,6 +120,7 @@ const StaffCreationPage = () => {
             });
             setFormValues({
                 username: '',
+                email: '',
                 first_name: '',
                 last_name: '',
                 department: '',
@@ -157,7 +171,7 @@ const StaffCreationPage = () => {
         <Container size="lg">
             <PageHeader
                 title="Add Staff"
-                subtitle="Create a new staff account with department, designation and personal details. Login credentials are emailed to username@iiitdmj.ac.in."
+                subtitle="Create a new staff account with department, designation and personal details. Login credentials are emailed to the @iiitdmj.ac.in address entered below; one address per account."
             />
             <Card padding="lg" withBorder radius="lg">
                 <Progress value={progress} size="sm" radius="xl" mb="lg" />
@@ -173,6 +187,18 @@ const StaffCreationPage = () => {
                             placeholder="Enter username(20 letters)"
                             value={formValues.username}
                             onChange={(e) => handleChange('username', e.target.value)}
+                            required
+                            size="md"
+                        />
+                    </Grid.Col>
+                    <Grid.Col span={{ base: 12, sm: 6 }}>
+                        <TextInput
+                            label="Email"
+                            type="email"
+                            placeholder="name@iiitdmj.ac.in"
+                            value={formValues.email}
+                            onChange={(e) => handleChange('email', e.target.value)}
+                            error={instituteEmailError(formValues.email)}
                             required
                             size="md"
                         />

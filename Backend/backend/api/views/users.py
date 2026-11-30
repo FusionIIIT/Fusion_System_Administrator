@@ -1,6 +1,8 @@
 import csv
 import datetime
 import logging
+from django.core.exceptions import ValidationError
+from django.core.validators import validate_email
 from django.db import IntegrityError, router, transaction
 from django.http import HttpResponse
 from django.db.models import Max, Q
@@ -85,21 +87,47 @@ def _save_or_roll_back(serializer, table):
     }, status=status.HTTP_400_BAD_REQUEST))
 
 
+INSTITUTE_EMAIL_DOMAIN = "iiitdmj.ac.in"
+
+
+def _email_problem(email):
+    """Why `email` cannot be used for a new account, or None if it can.
+
+    It must be a valid @iiitdmj.ac.in address (not a subdomain) that no other
+    account already has; one mailbox belongs to one username."""
+    try:
+        validate_email(email)
+    except ValidationError:
+        return "Enter a valid email address."
+    if email.rsplit("@", 1)[1] != INSTITUTE_EMAIL_DOMAIN:
+        return f"Use an @{INSTITUTE_EMAIL_DOMAIN} address."
+    holders = list(
+        AuthUser.objects.filter(email__iexact=email).values_list("username", flat=True)[:3]
+    )
+    if holders:
+        return f"{email} is already used by {', '.join(holders)}."
+    return None
+
+
 def _create_employee(data, user_type):
     """Create a faculty or staff account and email its login credentials.
 
     The auth user, extra info, designation and faculty/staff rows are written in
     one transaction: a failure at any step leaves nothing behind, so the
     operator can correct the form and submit again. Only after the account
-    exists are the credentials emailed to <username>@iiitdmj.ac.in. The
-    password is never returned in the response.
+    exists are the credentials emailed to the address the operator gave, which
+    must be an unused @iiitdmj.ac.in address. The password is never returned in
+    the response.
     """
     is_staff_account = user_type == "staff"
     label = "Staff" if is_staff_account else "Faculty"
     profile_serializer_class = StaffSerializer if is_staff_account else GlobalsFacultySerializer
 
-    required_fields = ["username", "first_name", "last_name", "sex", "designation"]
-    missing_fields = [field for field in required_fields if field not in data or not data[field]]
+    required_fields = ["username", "first_name", "last_name", "sex", "designation", "email"]
+    missing_fields = [
+        field for field in required_fields
+        if field not in data or not str(data[field]).strip()
+    ]
     if missing_fields:
         return Response({
             "error": "Missing required fields.",
@@ -107,13 +135,20 @@ def _create_employee(data, user_type):
         }, status=status.HTTP_400_BAD_REQUEST)
 
     username = data['username'].strip().lower()
+    email = str(data['email']).strip().lower()
+    problem = _email_problem(email)
+    if problem:
+        return Response({
+            "message": "Email not accepted",
+            "data": {"email": [problem]},
+        }, status=status.HTTP_400_BAD_REQUEST)
     user_password = create_password(data)
     auth_user_data = {
         "password": make_password(user_password),
         "username": username,
         "first_name": data['first_name'].lower().capitalize(),
         "last_name": data.get('last_name').lower().capitalize(),
-        "email": f"{username}@iiitdmj.ac.in",
+        "email": email,
         "is_staff": is_staff_account,
         "is_superuser": False,
         "is_active": True,

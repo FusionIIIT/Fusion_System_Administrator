@@ -36,7 +36,7 @@ def _password_in(body):
     return match.group(1)
 
 
-class CredentialsEmailTests(APITestCase):
+class _AccountCreationCase(APITestCase):
     databases = {"default", "system_db"}
 
     def setUp(self):
@@ -56,10 +56,13 @@ class CredentialsEmailTests(APITestCase):
             "last_name": "Person",
             "sex": "Female",
             "designation": self.designation.id,
+            "email": f"{username}@iiitdmj.ac.in",
         }
         payload.update(overrides)
         return self.client.post(reverse(f"add_individual_{kind}"), payload, format="json")
 
+
+class CredentialsEmailTests(_AccountCreationCase):
     def _assert_emailed_working_credentials(self, username):
         self.assertEqual(len(mail.outbox), 1)
         message = mail.outbox[0]
@@ -142,3 +145,55 @@ class CredentialsEmailTests(APITestCase):
         self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
         self.assertEqual(mail.outbox, [])
         self.assertEqual(AuthUser.objects.get(username="zzfac04").password, original_hash)
+
+
+class EmailFieldTests(_AccountCreationCase):
+    """The operator gives the email; it must be an institute address and must
+    not already belong to another account."""
+
+    def _no_account(self, username):
+        self.assertFalse(AuthUser.objects.filter(username=username).exists())
+        self.assertFalse(GlobalsExtrainfo.objects.filter(id=username).exists())
+        self.assertEqual(mail.outbox, [])
+
+    def test_credentials_go_to_the_email_given(self):
+        response = self._create("staff", username="zzstf10", email="Irshad.Ahmed@IIITDMJ.ac.in ")
+
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED, response.content)
+        self.assertEqual(AuthUser.objects.get(username="zzstf10").email, "irshad.ahmed@iiitdmj.ac.in")
+        self.assertEqual(mail.outbox[0].to, ["irshad.ahmed@iiitdmj.ac.in"])
+        self.assertEqual(response.json()["email_sent_to"], "irshad.ahmed@iiitdmj.ac.in")
+
+    def test_email_is_required(self):
+        response = self._create("faculty", username="zzfac10", email="")
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertIn("email", response.json()["missing_fields"])
+        self._no_account("zzfac10")
+
+    def test_only_institute_addresses_are_accepted(self):
+        for email in (
+            "someone@gmail.com",
+            "someone@iiitdmj.ac.in.evil.com",
+            "someone@students.iiitdmj.ac.in",
+            "someone@iiitdmjXac.in",
+            "not-an-email",
+            "@iiitdmj.ac.in",
+        ):
+            with self.subTest(email=email):
+                response = self._create("faculty", username="zzfac11", email=email)
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.content)
+                self.assertIn("email", response.json()["data"])
+                self._no_account("zzfac11")
+
+    def test_an_email_already_in_use_is_refused(self):
+        self._create("faculty", username="zzfac12", email="shared@iiitdmj.ac.in")
+        mail.outbox.clear()
+
+        # Same address, different case, on another account.
+        response = self._create("staff", username="zzstf12", email="Shared@iiitdmj.ac.in")
+
+        self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        body = response.json()
+        self.assertIn("zzfac12", " ".join(body["data"]["email"]))
+        self._no_account("zzstf12")

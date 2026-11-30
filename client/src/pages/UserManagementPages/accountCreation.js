@@ -62,3 +62,18 @@ export const staffDesignationOptions = (designations) => {
         });
     return groups.filter((g) => g.items.length > 0);
 };
+
+// One mailbox per account, and only institute mailboxes: the server checks
+// both (and that no other account has the address); this gives the operator
+// the format error while typing.
+export const INSTITUTE_EMAIL_DOMAIN = 'iiitdmj.ac.in';
+
+export const instituteEmailError = (email) => {
+    const value = (email || '').trim();
+    if (!value) return null;
+    if (!/^[^\s@]+@[^\s@]+$/.test(value)) return 'Enter a valid email address.';
+    if (value.split('@')[1].toLowerCase() !== INSTITUTE_EMAIL_DOMAIN) {
+        return `Use an @${INSTITUTE_EMAIL_DOMAIN} address.`;
+    }
+    return null;
+};
