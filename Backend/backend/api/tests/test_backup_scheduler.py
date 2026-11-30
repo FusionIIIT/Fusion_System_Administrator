@@ -28,12 +28,27 @@ from .test_backup_restore import ConsoleAPITestCase
 
 IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
 
+# Database names a schedule may target, as if configured in settings.DATABASES.
+KNOWN_DBS = {'test_db': 'default', 'erp_db': 'default', 'fusion_system_db': 'system_db'}
+
+
+def known_databases(test):
+    patcher = mock.patch(
+        'api.views.backups._alias_for_db_name', side_effect=lambda name: KNOWN_DBS.get(name)
+    )
+    patcher.start()
+    test.addCleanup(patcher.stop)
+
 
 def _ist(dt):
     return dt.astimezone(IST)
 
 
 class ScheduleTimesAreIST(ConsoleAPITestCase):
+
+    def setUp(self):
+        super().setUp()
+        known_databases(self)
 
     def test_saving_a_schedule_sets_its_next_run_in_ist(self):
         response = self.client.post(
@@ -109,6 +124,7 @@ class SyncJobsTests(ConsoleAPITestCase):
 
     def setUp(self):
         super().setUp()
+        known_databases(self)
         self.sched = BackgroundScheduler(timezone=scheduler.SCHEDULE_TZ)
 
     def _jobs(self):
@@ -159,9 +175,10 @@ class RunScheduledBackupTests(ConsoleAPITestCase):
 
     def setUp(self):
         super().setUp()
+        known_databases(self)
         self.schedule = BackupSchedule.objects.create(db_name='test_db', hour=12, retain_last_n=0)
         patcher = mock.patch('api.views.backups._get_db_config', return_value={
-            'name': 'test_db', 'user': 'u', 'password': 'p', 'host': 'localhost', 'port': '5432',
+            'name': 'test_db_resolved', 'user': 'u', 'password': 'p', 'host': 'localhost', 'port': '5432',
         })
         patcher.start()
         self.addCleanup(patcher.stop)
@@ -180,7 +197,10 @@ class RunScheduledBackupTests(ConsoleAPITestCase):
 
         run = self._run(side_effect=fake_pg_dump)
 
-        self.assertEqual(run.call_args[0][0][0], 'pg_dump')
+        cmd = run.call_args[0][0]
+        self.assertEqual(cmd[0], 'pg_dump')
+        # The configured database name goes to pg_dump, not the stored text.
+        self.assertEqual(cmd[-1], 'test_db_resolved')
         record = BackupRecord.objects.get(db_name='test_db')
         self.assertEqual(record.status, 'success')
         self.assertEqual(record.size_bytes, 4)
@@ -222,3 +242,63 @@ class RunBackupSchedulerCommandTests(ConsoleAPITestCase):
 
         self.assertIn('erp_db', out.getvalue())
         self.assertIn('12:00 IST', out.getvalue())
+
+
+class ScheduleSafetyTests(ConsoleAPITestCase):
+    """A schedule can only back up a configured database, at most hourly, and
+    only an admin operator can change schedules."""
+
+    def setUp(self):
+        super().setUp()
+        known_databases(self)
+
+    def _save(self, **data):
+        payload = {'db_name': 'test_db', 'frequency': 'daily', 'hour': 2, 'minute': 0}
+        payload.update(data)
+        return self.client.post(reverse('save-schedule'), payload, format='json')
+
+    def test_an_unknown_database_cannot_be_scheduled(self):
+        for name in ('host=evil.example dbname=x', '--file=/etc/passwd', 'not_configured'):
+            with self.subTest(name=name):
+                response = self._save(db_name=name)
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST)
+        self.assertFalse(BackupSchedule.objects.exists())
+
+    def test_a_stored_unknown_database_is_skipped_at_run_time(self):
+        schedule = BackupSchedule.objects.create(db_name='host=evil.example dbname=x', hour=2)
+
+        with mock.patch('subprocess.run') as run:
+            scheduler.run_scheduled_backup(schedule.db_name, str(schedule.id))
+        run.assert_not_called()
+
+        sched = BackgroundScheduler(timezone=scheduler.SCHEDULE_TZ)
+        scheduler.sync_jobs(sched)
+        self.assertEqual(sched.get_jobs(), [])
+
+    def test_backups_run_at_most_hourly(self):
+        for cron in ('* * * * *', '*/30 * * * *', '0,30 2 * * *'):
+            with self.subTest(cron=cron):
+                response = self._save(frequency='custom', cron_expression=cron)
+                self.assertEqual(response.status_code, status.HTTP_400_BAD_REQUEST, response.content)
+                self.assertIn('hour', response.json()['error'])
+        self.assertFalse(BackupSchedule.objects.exists())
+
+        self.assertEqual(self._save(frequency='custom', cron_expression='0 */6 * * *').status_code, 201)
+
+    def test_retention_must_be_a_non_negative_number(self):
+        for bad in (-1, 'many'):
+            with self.subTest(retain_last_n=bad):
+                self.assertEqual(self._save(retain_last_n=bad).status_code, status.HTTP_400_BAD_REQUEST)
+
+    def test_only_admin_operators_change_schedules(self):
+        from django.contrib.auth.models import User
+
+        schedule = BackupSchedule.objects.create(db_name='test_db', hour=2)
+        viewer = User.objects.create_user(username='viewer', password='x', is_staff=False)
+        self.client.force_authenticate(user=viewer)
+
+        self.assertEqual(self._save().status_code, status.HTTP_403_FORBIDDEN)
+        response = self.client.post(reverse('toggle-schedule', args=[schedule.id]))
+        self.assertEqual(response.status_code, status.HTTP_403_FORBIDDEN)
+        schedule.refresh_from_db()
+        self.assertTrue(schedule.enabled)

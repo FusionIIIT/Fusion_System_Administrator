@@ -198,6 +198,14 @@ class BackupRestoreTests(ConsoleAPITestCase):
 
 class ScheduleTests(ConsoleAPITestCase):
 
+    def setUp(self):
+        super().setUp()
+        # 'test_db' stands for a configured database (schedules may only
+        # target those).
+        patcher = patch('api.views.backups._alias_for_db_name', return_value='default')
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
     def test_create_schedule_daily(self):
         url = reverse('save-schedule')
         data = {

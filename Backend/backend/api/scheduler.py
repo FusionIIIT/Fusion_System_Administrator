@@ -12,6 +12,7 @@ never started at all.
 
 Schedule times (hour/minute, weekday, day of month, custom cron) are IST.
 """
+import datetime
 import fcntl
 import logging
 import time
@@ -25,6 +26,8 @@ logger = logging.getLogger(__name__)
 SCHEDULE_TZ = "Asia/Kolkata"
 SCHEDULE_TZ_LABEL = "IST"
 SYNC_INTERVAL_SECONDS = 60
+# A pg_dump of the ERP is large; more often than this would fill the disk.
+MIN_INTERVAL = datetime.timedelta(hours=1)
 
 
 # ── triggers and next run ──────────────────────────────────────────────────────
@@ -69,6 +72,20 @@ def build_trigger(schedule) -> CronTrigger:
     raise ValueError(f"Unknown frequency: {schedule.frequency}")
 
 
+def check_min_interval(trigger, now=None, samples=48):
+    """Refuse a trigger that fires more often than MIN_INTERVAL.
+
+    Looks at the next `samples` fire times (two days of hourly runs)."""
+    previous = trigger.get_next_fire_time(None, now or timezone.now())
+    for _ in range(samples):
+        if previous is None:
+            return
+        following = trigger.get_next_fire_time(previous, previous + datetime.timedelta(seconds=1))
+        if following is not None and following - previous < MIN_INTERVAL:
+            raise ValueError("Backups can run at most once an hour.")
+        previous = following
+
+
 def next_run_time(schedule, now=None):
     """When this schedule next fires (aware datetime), or None if disabled."""
     if not getattr(schedule, "enabled", True):
@@ -106,7 +123,6 @@ def run_scheduled_backup(db_name: str, schedule_id: str):
     import subprocess
 
     from .views.backups import (
-        MAIN_DB_ALIAS,
         _alias_for_db_name,
         _dump_path,
         _encrypt_file_in_place,
@@ -121,8 +137,14 @@ def run_scheduled_backup(db_name: str, schedule_id: str):
     logger.info("Scheduled backup starting for db=%s", db_name)
 
     # Dump the database this schedule targets (main ERP or system), using that
-    # database's own credentials — not always the default connection.
-    alias = _alias_for_db_name(db_name) or MAIN_DB_ALIAS
+    # database's own credentials. Only a configured database: the stored name
+    # is never handed to pg_dump, which would read text such as
+    # "host=... dbname=..." as a connection string and send it our password.
+    alias = _alias_for_db_name(db_name)
+    if alias is None:
+        logger.error("Skipping scheduled backup: %r is not a configured database", db_name)
+        close_old_connections()
+        return
     cfg = _get_db_config(alias)
     record = BackupRecord.objects.create(db_name=db_name, status="in_progress")
     dump_path = _dump_path(db_name, record.id, record.created_at)
@@ -138,7 +160,7 @@ def run_scheduled_backup(db_name: str, schedule_id: str):
         "-Fc",
         "-f",
         dump_path,
-        db_name,
+        cfg["name"],
     ]
 
     start = time.time()
@@ -282,8 +304,14 @@ def sync_jobs(scheduler):
         job = scheduler.get_job(job_id)
         if job is not None and fingerprints.get(job_id) == fingerprint:
             continue
+        from .views.backups import _alias_for_db_name
+
+        if _alias_for_db_name(sched.db_name) is None:
+            logger.error("Skipping schedule %r: not a configured database", sched.db_name)
+            continue
         try:
             trigger = build_trigger(sched)
+            check_min_interval(trigger)
         except ValueError:
             logger.exception("Skipping schedule %s: invalid timing", sched.db_name)
             continue

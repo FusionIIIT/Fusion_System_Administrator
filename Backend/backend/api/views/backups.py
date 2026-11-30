@@ -756,7 +756,7 @@ def list_schedules(request):
 
 
 @api_view(["POST"])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsAdminUser])  # decides what is dumped, how often, and what is pruned
 def save_schedule(request):
     """
     Create or update a BackupSchedule for a given db_name.
@@ -770,19 +770,37 @@ def save_schedule(request):
             {"error": "db_name is required."}, status=status.HTTP_400_BAD_REQUEST
         )
 
+    # Only a configured database (the same rule as a manual backup): the name
+    # ends up in the pg_dump command line.
+    if _alias_for_db_name(db_name) is None:
+        return Response(
+            {"error": f"Unknown database '{db_name}'."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
     frequency = request.data.get("frequency", "daily")
     enabled = request.data.get("enabled", True)
-    hour = int(request.data.get("hour", 2))
-    minute = int(request.data.get("minute", 0))
-    day_of_week = request.data.get("day_of_week")
-    day_of_month = request.data.get("day_of_month")
     cron_expression = request.data.get("cron_expression", "")
-    retain_last_n = int(request.data.get("retain_last_n", 7))
-
-    if day_of_week is not None:
-        day_of_week = int(day_of_week)
-    if day_of_month is not None:
-        day_of_month = int(day_of_month)
+    try:
+        hour = int(request.data.get("hour", 2))
+        minute = int(request.data.get("minute", 0))
+        retain_last_n = int(request.data.get("retain_last_n", 7))
+        day_of_week = request.data.get("day_of_week")
+        day_of_month = request.data.get("day_of_month")
+        if day_of_week is not None:
+            day_of_week = int(day_of_week)
+        if day_of_month is not None:
+            day_of_month = int(day_of_month)
+    except (TypeError, ValueError):
+        return Response(
+            {"error": "hour, minute, day_of_week, day_of_month and retain_last_n must be numbers."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    if retain_last_n < 0:
+        return Response(
+            {"error": "retain_last_n must be 0 (keep all) or more."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
 
     # validate cron expression if custom
     if frequency == "custom" and cron_expression:
@@ -795,16 +813,17 @@ def save_schedule(request):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
-    # Refuse a timing the scheduler could not run, before anything is saved.
+    # Refuse a timing the scheduler could not run, or one more often than
+    # hourly, before anything is saved.
     try:
-        sched_module.build_trigger(BackupSchedule(
+        sched_module.check_min_interval(sched_module.build_trigger(BackupSchedule(
             frequency=frequency,
             hour=hour,
             minute=minute,
             day_of_week=day_of_week,
             day_of_month=day_of_month,
             cron_expression=cron_expression,
-        ))
+        )))
     except ValueError as e:
         return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
@@ -837,7 +856,7 @@ def save_schedule(request):
 
 
 @api_view(["POST"])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsAdminUser])
 def toggle_schedule(request, schedule_id):
     """Enable or disable a schedule without deleting it."""
     from .. import scheduler as sched_module

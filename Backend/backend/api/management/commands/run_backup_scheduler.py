@@ -85,9 +85,13 @@ class Command(BaseCommand):
         if not schedules:
             self.stdout.write("No backup schedules.")
             return
+        from api.views.backups import _alias_for_db_name
+
         now = timezone.now()
         for s in schedules:
             state = "enabled" if s.enabled else "paused"
+            if _alias_for_db_name(s.db_name) is None:
+                state += ", SKIPPED: not a configured database"
             try:
                 nxt = backup_scheduler.next_run_time(s, now)
                 nxt = timezone.localtime(nxt, timezone=_ist()).strftime("%Y-%m-%d %H:%M IST") if nxt else "-"
