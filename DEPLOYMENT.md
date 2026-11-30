@@ -4,12 +4,15 @@ The System Administrator runs **beside the main Fusion app on the same domain**,
 an nginx reverse proxy, at a sub-path — in production: **`https://fusion.iiitdmj.ac.in/sysadmin/`**.
 It needs no change to the main Fusion app.
 
-Two moving parts:
+Three moving parts:
 
 - **Backend** — a Django/DRF app served by **gunicorn on a Unix socket,
   `Backend/sysadmin.sock`** (no TCP port), managed by the **systemd unit `fusion-sysadmin`**.
   nginx forwards `/sysadmin/api/` to that socket. It talks to two Postgres databases (see below).
 - **Frontend** — a **static Vite build** (`client/dist/`) served by nginx under `/sysadmin/`.
+- **Backup scheduler** — `manage.py run_backup_scheduler`, the **systemd unit
+  `fusion-backup-scheduler`**. It runs the schedules set on the Backups page (IST). The web
+  app never runs them itself.
 
 The mount path is a single knob — the Vite `base` (`APP_BASE_PATH`). The React Router
 `basename`, the API base URL, and the auth-cookie path all derive from it.
@@ -41,7 +44,7 @@ Databases (Postgres):
 
 Run on the prod server. The golden rule:
 
-> **Backend code changed → restart `fusion-sysadmin`. Frontend code changed → rebuild `client/dist`.**
+> **Backend code changed → restart `fusion-sysadmin` and `fusion-backup-scheduler`. Frontend code changed → rebuild `client/dist`.**
 > A `git pull` alone changes neither the running gunicorn nor the served static bundle.
 
 ```bash
@@ -65,7 +68,7 @@ python ../ops/check_imports.py         # every module loads on the server's Pyth
 #   until a restart, and a restart onto code that does not load takes it down.
 #   NO ERP migrations: the batch/ERP models are managed=False over existing tables.
 #   If the tool's OWN tables changed: python manage.py migrate --database=system_db
-sudo systemctl restart fusion-sysadmin
+sudo systemctl restart fusion-sysadmin fusion-backup-scheduler
 cd ../..
 
 # 3. Frontend — ONLY if client files changed
@@ -106,7 +109,7 @@ or pull the fork directly on prod:
 ```bash
 cd ~/Fusion_System_Administrator
 git reset --hard <the HEAD you noted in step 0>
-sudo systemctl restart fusion-sysadmin          # if backend was affected
+sudo systemctl restart fusion-sysadmin fusion-backup-scheduler   # if backend was affected
 cd client && npm ci && npm run build            # if frontend was affected (+ rsync)
 ```
 
@@ -233,6 +236,30 @@ Two things do not need the timer, by design: a **password** changed in the ERP w
 at the next login (the hash check falls back to a live read and repairs the copy), and
 a **designation** is re-read on login as well. The timer is what keeps everyone else's
 rows current between logins.
+
+### 3c. The backup scheduler — install the service
+
+Scheduled backups (Backups → Schedule) are run by one dedicated process, not by the web
+app: every gunicorn worker would otherwise run each backup. Install it once:
+
+```bash
+sudo cp Backend/ops/systemd/fusion-backup-scheduler.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl enable --now fusion-backup-scheduler
+systemctl is-active fusion-backup-scheduler                    # active
+cd Backend/backend && ../../venv/bin/python manage.py run_backup_scheduler --list
+```
+
+- **Times are IST** (hour/minute, weekday, day of month and custom cron).
+- **Within a minute**: the service reloads the schedules every minute, so a saved,
+  edited, paused or deleted schedule takes effect without a restart.
+- **One copy only**: it holds `Backend/backups/.backup-scheduler.lock`; a second copy exits
+  with "Another backup scheduler holds …".
+- **Missed runs**: a run missed while the service was down is made up if it comes back
+  within an hour.
+- **Logs**: `sudo journalctl -u fusion-backup-scheduler -n 50 --no-pager` shows each run
+  ("Scheduled backup OK for … bytes" or the failure); the Backups page shows the record.
+- Its unit lists `/usr/bin` on `PATH` for `pg_dump` (see the note on `PATH` above).
 
 ### 4. Frontend build
 ```bash

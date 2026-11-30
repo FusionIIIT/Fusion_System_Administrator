@@ -56,7 +56,9 @@ const pad2 = (n) => String(n).padStart(2, "0");
 const fmtDatetime = (iso) => {
   if (!iso) return "—";
   const d = new Date(iso);
-  return d.toLocaleString("en-US", {
+  // Schedules run in IST, so show every time in IST whatever the browser's zone.
+  return d.toLocaleString("en-IN", {
+    timeZone: "Asia/Kolkata",
     month: "short",
     day: "numeric",
     year: "numeric",
@@ -151,7 +153,7 @@ const NextRunsPreview = ({ previewData, loading }) => {
   return (
     <Box mt="xs">
       <Text size="xs" color="dimmed" mb={4} fw={500}>
-        Next 5 scheduled runs (UTC):
+        Next 5 scheduled runs (IST):
       </Text>
       <Stack spacing={2}>
         {previewData.map((iso, i) => (
@@ -332,7 +334,7 @@ const ScheduleFormModal = ({
         {form.frequency !== "custom" && (
           <Flex gap="md">
             <Select
-              label="Hour (UTC)"
+              label="Hour (IST)"
               data={HOUR_DATA}
               value={String(form.hour)}
               onChange={(v) => set("hour", parseInt(v))}
@@ -378,7 +380,7 @@ const ScheduleFormModal = ({
               placeholder="minute hour day month weekday"
               value={form.cron_expression}
               onChange={(e) => set("cron_expression", e.currentTarget.value)}
-              description="5-field UTC cron — e.g. 0 3 * * 1 = every Monday at 03:00 UTC"
+              description="5-field cron in IST — e.g. 0 3 * * mon = every Monday at 03:00 IST"
               styles={{ input: { fontFamily: "monospace" } }}
             />
             <Text size="xs" color="dimmed" mt={4}>
@@ -549,11 +551,11 @@ const SchedulePage = () => {
   const describeSched = (s) => {
     if (s.frequency === "custom") return s.cron_expression || "custom";
     if (s.frequency === "daily")
-      return `Every day at ${pad2(s.hour)}:${pad2(s.minute)} UTC`;
+      return `Every day at ${pad2(s.hour)}:${pad2(s.minute)} IST`;
     if (s.frequency === "weekly")
-      return `Every ${DOW_LABELS[s.day_of_week ?? 0]} at ${pad2(s.hour)}:${pad2(s.minute)} UTC`;
+      return `Every ${DOW_LABELS[s.day_of_week ?? 0]} at ${pad2(s.hour)}:${pad2(s.minute)} IST`;
     if (s.frequency === "monthly")
-      return `Day ${s.day_of_month ?? 1} of every month at ${pad2(s.hour)}:${pad2(s.minute)} UTC`;
+      return `Day ${s.day_of_month ?? 1} of every month at ${pad2(s.hour)}:${pad2(s.minute)} IST`;
     return s.frequency;
   };
 
@@ -768,17 +770,19 @@ const SchedulePage = () => {
               How scheduled backups work
             </Text>
             <Text size="xs" color="dimmed">
-              Schedules run inside the Django process via APScheduler — no
-              external cron daemon needed. All times are in <strong>UTC</strong>
-              . Backups are stored in <Code>Backend/backups/</Code> and older
-              ones are automatically pruned according to your retention setting.
-              If the server is restarted, schedules are re-registered
-              automatically from the database.
+              Schedules are run by the backup scheduler service on the server
+              (<Code>fusion-backup-scheduler</Code>), which reloads them every
+              minute: a saved, edited, paused or deleted schedule takes effect
+              within a minute. All times are in <strong>IST</strong>. Backups
+              are stored in <Code>Backend/backups/</Code> and older ones are
+              pruned according to your retention setting. A run missed while
+              the service was down is made up if it restarts within an hour.
             </Text>
             <Text size="xs" color="dimmed">
               Custom cron syntax:{" "}
               <Code>minute hour day-of-month month day-of-week</Code> — e.g.{" "}
-              <Code>30 4 * * 1-5</Code> = weekdays at 04:30 UTC.
+              <Code>30 4 * * mon-fri</Code> = weekdays at 04:30 IST. Use day
+              names: numbers count from 0 = Monday, not Sunday.
             </Text>
           </Stack>
         </Flex>

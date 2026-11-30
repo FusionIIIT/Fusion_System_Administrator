@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 import subprocess
@@ -21,6 +22,8 @@ from rest_framework.response import Response
 from ..models import BackupRecord, BackupSchedule, HealthCheck, RestoreRecord
 
 # ── config ──────────────────────────────────────────────────────────────────────
+
+logger = logging.getLogger(__name__)
 
 BACKUP_DIR = Path(settings.BASE_DIR) / "backups"
 BACKUP_DIR.mkdir(parents=True, exist_ok=True)
@@ -792,6 +795,19 @@ def save_schedule(request):
                 status=status.HTTP_400_BAD_REQUEST,
             )
 
+    # Refuse a timing the scheduler could not run, before anything is saved.
+    try:
+        sched_module.build_trigger(BackupSchedule(
+            frequency=frequency,
+            hour=hour,
+            minute=minute,
+            day_of_week=day_of_week,
+            day_of_month=day_of_month,
+            cron_expression=cron_expression,
+        ))
+    except ValueError as e:
+        return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
+
     sched, created = BackupSchedule.objects.update_or_create(
         db_name=db_name,
         defaults={
@@ -806,16 +822,12 @@ def save_schedule(request):
         },
     )
 
-    # register / update the APScheduler job
+    # The scheduler service picks the schedule up within a minute; here we
+    # only store when it will next run.
     try:
-        sched_module.register_schedule(sched)
+        sched_module.refresh_next_run(sched)
     except ValueError as e:
         return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
-    except Exception as e:
-        return Response(
-            {"error": f"Schedule saved but failed to register job: {e}"},
-            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        )
 
     sched.refresh_from_db()
     return Response(
@@ -841,9 +853,9 @@ def toggle_schedule(request, schedule_id):
     sched.save(update_fields=["enabled", "updated_at"])
 
     try:
-        sched_module.register_schedule(sched)
-    except Exception:
-        pass
+        sched_module.refresh_next_run(sched)
+    except ValueError:
+        logger.exception("Schedule %s has invalid timing", sched.db_name)
 
     sched.refresh_from_db()
     return Response(_serialize_schedule(sched))
@@ -852,9 +864,7 @@ def toggle_schedule(request, schedule_id):
 @api_view(["DELETE"])
 @permission_classes([IsAdminUser])  # destructive: removes a schedule + its job
 def delete_schedule(request, schedule_id):
-    """Delete a schedule and remove the APScheduler job."""
-    from .. import scheduler as sched_module
-
+    """Delete a schedule; the scheduler service drops its job within a minute."""
     try:
         sched = BackupSchedule.objects.get(id=schedule_id)
     except BackupSchedule.DoesNotExist:
@@ -862,7 +872,6 @@ def delete_schedule(request, schedule_id):
             {"error": "Schedule not found."}, status=status.HTTP_404_NOT_FOUND
         )
 
-    sched_module.deregister_schedule(sched.db_name)
     sched.delete()
     return Response({"message": "Schedule deleted."})
 
@@ -897,7 +906,7 @@ def preview_next_runs(request):
     from .. import scheduler as sched_module
 
     try:
-        trigger = sched_module._build_trigger(fake)
+        trigger = sched_module.build_trigger(fake)
     except ValueError as e:
         return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
 

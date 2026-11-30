@@ -1,33 +1,105 @@
+"""Scheduled backups.
+
+The web app does not run a scheduler. It stores BackupSchedule rows and their
+next run time (`refresh_next_run`). The schedules are run by one dedicated
+process, `manage.py run_backup_scheduler` (systemd: fusion-backup-scheduler),
+which reloads them from the database every minute (`sync_jobs`).
+
+Starting a scheduler inside the web app ran it in every gunicorn worker, so a
+schedule would fire once per worker; and the start-up check looked for the
+backup tables in the ERP database rather than system_db, so in production it
+never started at all.
+
+Schedule times (hour/minute, weekday, day of month, custom cron) are IST.
+"""
+import fcntl
 import logging
 import time
 
-from apscheduler.schedulers.background import BackgroundScheduler
 from apscheduler.triggers.cron import CronTrigger
+from django.db import close_old_connections
 from django.utils import timezone
-from django_apscheduler.jobstores import DjangoJobStore
 
 logger = logging.getLogger(__name__)
 
-_scheduler = None
+SCHEDULE_TZ = "Asia/Kolkata"
+SCHEDULE_TZ_LABEL = "IST"
+SYNC_INTERVAL_SECONDS = 60
 
 
-def get_scheduler():
-    global _scheduler
-    if _scheduler is None:
-        _scheduler = BackgroundScheduler(timezone="UTC")
-        _scheduler.add_jobstore(DjangoJobStore(), "default")
-    return _scheduler
+# ── triggers and next run ──────────────────────────────────────────────────────
 
 
-# ── job ────────────────────────────────────────────────────────────────────────
+def build_trigger(schedule) -> CronTrigger:
+    """Build an IST CronTrigger from a BackupSchedule (or an object with its fields).
+
+    Raises ValueError for an unknown frequency or an invalid cron expression."""
+    if schedule.frequency == "custom":
+        parts = (schedule.cron_expression or "").strip().split()
+        if len(parts) != 5:
+            raise ValueError(
+                f"Invalid cron expression '{schedule.cron_expression}'. "
+                "Expected 5 fields: minute hour day month weekday"
+            )
+        minute, hour, day, month, day_of_week = parts
+        return CronTrigger(
+            minute=minute,
+            hour=hour,
+            day=day,
+            month=month,
+            day_of_week=day_of_week,
+            timezone=SCHEDULE_TZ,
+        )
+
+    if schedule.frequency == "daily":
+        return CronTrigger(hour=schedule.hour, minute=schedule.minute, timezone=SCHEDULE_TZ)
+
+    if schedule.frequency == "weekly":
+        dow = schedule.day_of_week if schedule.day_of_week is not None else 0
+        return CronTrigger(
+            day_of_week=dow, hour=schedule.hour, minute=schedule.minute, timezone=SCHEDULE_TZ
+        )
+
+    if schedule.frequency == "monthly":
+        dom = schedule.day_of_month if schedule.day_of_month is not None else 1
+        return CronTrigger(
+            day=dom, hour=schedule.hour, minute=schedule.minute, timezone=SCHEDULE_TZ
+        )
+
+    raise ValueError(f"Unknown frequency: {schedule.frequency}")
 
 
-def _do_backup(db_name: str, schedule_id: str):
+def next_run_time(schedule, now=None):
+    """When this schedule next fires (aware datetime), or None if disabled."""
+    if not getattr(schedule, "enabled", True):
+        return None
+    return build_trigger(schedule).get_next_fire_time(None, now or timezone.now())
+
+
+def refresh_next_run(schedule):
+    """Store the schedule's next run time. Raises ValueError for a bad schedule."""
+    schedule.next_run_at = next_run_time(schedule)
+    schedule.save(update_fields=["next_run_at"])
+
+
+def describe(schedule) -> str:
+    """One line for logs and `run_backup_scheduler --list`."""
+    if schedule.frequency == "custom":
+        when = f"cron '{schedule.cron_expression}' {SCHEDULE_TZ_LABEL}"
+    else:
+        when = f"{schedule.frequency} at {schedule.hour:02d}:{schedule.minute:02d} {SCHEDULE_TZ_LABEL}"
+    return f"{schedule.db_name}: {when}"
+
+
+# ── the job ────────────────────────────────────────────────────────────────────
+
+
+def run_scheduled_backup(db_name: str, schedule_id: str):
     """
-    The actual job function called by APScheduler.
-    Runs pg_dump synchronously (already in a background thread via APScheduler)
-    and updates the BackupSchedule last_run_at / next_run_at.
-    Also enforces the retain_last_n policy.
+    The job the scheduler service runs for a schedule.
+    Runs pg_dump synchronously (already in a worker thread of the scheduler),
+    records the result as a BackupRecord, enforces retain_last_n, and updates
+    the schedule's last_run_at / next_run_at.
     """
     # Import here to avoid circular imports at module load time
     import os
@@ -44,6 +116,8 @@ def _do_backup(db_name: str, schedule_id: str):
     )
     from .models import BackupRecord, BackupSchedule
 
+    # A long-running process: drop connections the server has since closed.
+    close_old_connections()
     logger.info("Scheduled backup starting for db=%s", db_name)
 
     # Dump the database this schedule targets (main ERP or system), using that
@@ -121,19 +195,16 @@ def _do_backup(db_name: str, schedule_id: str):
         record.save()
         logger.exception("Scheduled backup EXCEPTION for %s", db_name)
 
-    # update last_run_at on the schedule
+    # record when it ran and when it runs next
     try:
         sched = BackupSchedule.objects.get(id=schedule_id)
         sched.last_run_at = timezone.now()
-        # compute next_run_at from APScheduler job
-        scheduler = get_scheduler()
-        job_id = _job_id(db_name)
-        job = scheduler.get_job(job_id)
-        if job and job.next_run_time:
-            sched.next_run_at = job.next_run_time
+        sched.next_run_at = next_run_time(sched)
         sched.save(update_fields=["last_run_at", "next_run_at"])
     except Exception:
-        pass
+        logger.exception("Could not update run times for schedule %s", schedule_id)
+    finally:
+        close_old_connections()
 
 
 def _enforce_retention(db_name: str, schedule_id: str):
@@ -164,129 +235,87 @@ def _enforce_retention(db_name: str, schedule_id: str):
         logger.exception("Retention enforcement failed for %s", db_name)
 
 
-# ── helpers ────────────────────────────────────────────────────────────────────
+# ── the scheduler service ──────────────────────────────────────────────────────
 
 
 def _job_id(db_name: str) -> str:
     return f"backup_{db_name}"
 
 
-def _build_trigger(schedule) -> CronTrigger:
-    """Build a CronTrigger from a BackupSchedule instance."""
-    if schedule.frequency == "custom" and schedule.cron_expression:
-        parts = schedule.cron_expression.strip().split()
-        if len(parts) == 5:
-            minute, hour, day, month, day_of_week = parts
-            return CronTrigger(
-                minute=minute,
-                hour=hour,
-                day=day,
-                month=month,
-                day_of_week=day_of_week,
-                timezone="UTC",
-            )
-        else:
-            raise ValueError(
-                f"Invalid cron expression '{schedule.cron_expression}'. "
-                "Expected 5 fields: minute hour day month weekday"
-            )
-
-    if schedule.frequency == "daily":
-        return CronTrigger(
-            hour=schedule.hour,
-            minute=schedule.minute,
-            timezone="UTC",
-        )
-
-    if schedule.frequency == "weekly":
-        dow = schedule.day_of_week if schedule.day_of_week is not None else 0
-        return CronTrigger(
-            day_of_week=dow,
-            hour=schedule.hour,
-            minute=schedule.minute,
-            timezone="UTC",
-        )
-
-    if schedule.frequency == "monthly":
-        dom = schedule.day_of_month if schedule.day_of_month is not None else 1
-        return CronTrigger(
-            day=dom,
-            hour=schedule.hour,
-            minute=schedule.minute,
-            timezone="UTC",
-        )
-
-    raise ValueError(f"Unknown frequency: {schedule.frequency}")
-
-
-def register_schedule(schedule):
-    """
-    Add or replace the APScheduler job for this BackupSchedule.
-    Safe to call multiple times (replaces existing job).
-    """
-    from .models import BackupSchedule
-
-    scheduler = get_scheduler()
-    job_id = _job_id(schedule.db_name)
-
-    if not schedule.enabled:
-        deregister_schedule(schedule.db_name)
-        return
-
-    trigger = _build_trigger(schedule)
-
-    scheduler.add_job(
-        _do_backup,
-        trigger=trigger,
-        id=job_id,
-        name=f"Backup {schedule.db_name}",
-        kwargs={"db_name": schedule.db_name, "schedule_id": str(schedule.id)},
-        replace_existing=True,
-        misfire_grace_time=3600,  # allow up to 1h late firing
+def _fingerprint(schedule):
+    return (
+        str(schedule.id),
+        schedule.frequency,
+        schedule.hour,
+        schedule.minute,
+        schedule.day_of_week,
+        schedule.day_of_month,
+        schedule.cron_expression,
     )
 
-    # update next_run_at immediately
-    try:
-        job = scheduler.get_job(job_id)
-        if job and job.next_run_time:
-            schedule.next_run_at = job.next_run_time
-            schedule.save(update_fields=["next_run_at"])
-    except Exception:
-        pass
 
-    logger.info("Registered scheduled backup job: %s", job_id)
+def sync_jobs(scheduler):
+    """Make the scheduler's jobs match the enabled BackupSchedules.
 
-
-def deregister_schedule(db_name: str):
-    """Remove the APScheduler job for this db, if it exists."""
-    scheduler = get_scheduler()
-    job_id = _job_id(db_name)
-    try:
-        if scheduler.get_job(job_id):
-            scheduler.remove_job(job_id)
-            logger.info("Removed scheduled backup job: %s", job_id)
-    except Exception:
-        pass
-
-
-def start():
-    """
-    Start the scheduler and re-register all active BackupSchedules from the DB.
-    Called once from AppConfig.ready().
-    """
+    Adds new schedules, replaces edited ones, and removes disabled or deleted
+    ones. An unchanged schedule keeps its job (and its pending run). A schedule
+    that cannot be turned into a trigger is logged and skipped."""
     from .models import BackupSchedule
 
-    scheduler = get_scheduler()
-
-    if scheduler.running:
-        return
-
-    scheduler.start()
-    logger.info("APScheduler started.")
-
-    # re-register all enabled schedules
+    close_old_connections()
+    # What each job was built from, so an unchanged schedule is left alone.
+    if not hasattr(scheduler, "_fusion_fingerprints"):
+        scheduler._fusion_fingerprints = {}
+    fingerprints = scheduler._fusion_fingerprints
+    wanted = {}
     for sched in BackupSchedule.objects.filter(enabled=True):
+        wanted[_job_id(sched.db_name)] = sched
+
+    for job in scheduler.get_jobs():
+        if job.id.startswith("backup_") and job.id not in wanted:
+            scheduler.remove_job(job.id)
+            fingerprints.pop(job.id, None)
+            logger.info("Removed scheduled backup job %s", job.id)
+
+    for job_id, sched in wanted.items():
+        fingerprint = _fingerprint(sched)
+        job = scheduler.get_job(job_id)
+        if job is not None and fingerprints.get(job_id) == fingerprint:
+            continue
         try:
-            register_schedule(sched)
+            trigger = build_trigger(sched)
+        except ValueError:
+            logger.exception("Skipping schedule %s: invalid timing", sched.db_name)
+            continue
+        scheduler.add_job(
+            run_scheduled_backup,
+            trigger=trigger,
+            id=job_id,
+            name=f"Backup {sched.db_name}",
+            kwargs={"db_name": sched.db_name, "schedule_id": str(sched.id)},
+            replace_existing=True,
+            coalesce=True,
+            max_instances=1,
+            misfire_grace_time=3600,  # run up to 1h late after a restart
+        )
+        fingerprints[job_id] = fingerprint
+        logger.info("Scheduled %s", describe(sched))
+        try:
+            sched.next_run_at = trigger.get_next_fire_time(None, timezone.now())
+            sched.save(update_fields=["next_run_at"])
         except Exception:
-            logger.exception("Failed to register schedule for %s", sched.db_name)
+            logger.exception("Could not store next run for %s", sched.db_name)
+
+
+def acquire_single_runner_lock(path):
+    """Take an exclusive, non-blocking lock on `path`.
+
+    Returns the open file (keep it open to hold the lock) or None if another
+    process already holds it. The lock goes away when the process exits."""
+    handle = open(path, "a")
+    try:
+        fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+    except OSError:
+        handle.close()
+        return None
+    return handle
