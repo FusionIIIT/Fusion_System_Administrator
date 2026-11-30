@@ -14,16 +14,18 @@ import {
     Text,
     Divider,
 } from '@mantine/core';
-import { FaCheck, FaTimes } from 'react-icons/fa';
+import { FaCheck, FaExclamationTriangle, FaTimes } from 'react-icons/fa';
 import { showNotification } from '@mantine/notifications';
 import { DateInput } from '@mantine/dates';
 import { getAllDesignations, getAllDepartments } from '../../api/Roles';
 import { createStaff } from '../../api/Users';
 import PageHeader from '../../components/PageHeader/PageHeader';
+import { createdAccountNotification, creationErrorMessage, toApiDate } from './accountCreation';
 
 const StaffCreationPage = () => {
     const xIcon = <FaTimes style={{ width: rem(20), height: rem(20) }} />;
     const checkIcon = <FaCheck style={{ width: rem(20), height: rem(20) }} />;
+    const warnIcon = <FaExclamationTriangle style={{ width: rem(20), height: rem(20) }} />;
 
     const [formValues, setFormValues] = useState({
         username: '',
@@ -102,20 +104,17 @@ const StaffCreationPage = () => {
     }
 
     const handleSubmit = async () => {
-        console.log(formValues)
         try{
             setLoading(true)
-            await createStaff(formValues);
+            const result = await createStaff({
+                ...formValues,
+                dob: toApiDate(formValues.dob),
+            });
             showNotification({
-                icon: checkIcon,
-                title: "Success",
                 position: "top-center",
                 withCloseButton: true,
-                autoClose: 5000,
-                message: "Staff Created Successfully.",
-                color: "green",
+                ...createdAccountNotification(result, 'Staff', { check: checkIcon, warning: warnIcon }),
             });
-            console.log('Form Submitted', formValues);
             setFormValues({
                 username: '',
                 first_name: '',
@@ -128,13 +127,13 @@ const StaffCreationPage = () => {
                 phone: '',
                 address: '',
             });
-        } catch {
+        } catch (error) {
             showNotification({
                 title: 'Error',
                 icon: xIcon,
                 position: "top-center",
                 withCloseButton: true,
-                message: 'An error occurred while creating staff.',
+                message: creationErrorMessage(error, 'Staff'),
                 color: 'red',
             });
         } finally {
@@ -168,7 +167,7 @@ const StaffCreationPage = () => {
         <Container size="lg">
             <PageHeader
                 title="Add Staff"
-                subtitle="Create a new staff account with department, designation and personal details."
+                subtitle="Create a new staff account with department, designation and personal details. Login credentials are emailed to username@iiitdmj.ac.in."
             />
             <Card padding="lg" withBorder radius="lg">
                 <Progress value={progress} size="sm" radius="xl" mb="lg" />

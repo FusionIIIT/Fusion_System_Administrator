@@ -14,16 +14,18 @@ import {
     Text,
     Divider,
 } from '@mantine/core';
-import { FaCheck, FaTimes } from 'react-icons/fa';
+import { FaCheck, FaExclamationTriangle, FaTimes } from 'react-icons/fa';
 import { showNotification } from '@mantine/notifications';
 import { DateInput } from '@mantine/dates';
 import { getAllDesignations, getAllDepartments } from '../../api/Roles';
 import { createFaculty } from '../../api/Users';
 import PageHeader from '../../components/PageHeader/PageHeader';
+import { createdAccountNotification, creationErrorMessage, toApiDate } from './accountCreation';
 
 const FacultyCreationPage = () => {
     const xIcon = <FaTimes style={{ width: rem(20), height: rem(20) }} />;
     const checkIcon = <FaCheck style={{ width: rem(20), height: rem(20) }} />;
+    const warnIcon = <FaExclamationTriangle style={{ width: rem(20), height: rem(20) }} />;
 
     const [formValues, setFormValues] = useState({
         username: '',
@@ -105,24 +107,16 @@ const FacultyCreationPage = () => {
         try {
             setLoading(true);
 
-            // ✅ CHANGE MADE: Format dob to "YYYY-MM-DD" string before sending to API
-            const formattedFormValues = {
+            const result = await createFaculty({
                 ...formValues,
-                dob: formValues.dob ? formValues.dob.toISOString().split('T')[0] : null,
-            };
-
-            await createFaculty(formattedFormValues);
+                dob: toApiDate(formValues.dob),
+            });
 
             showNotification({
-                icon: checkIcon,
-                title: "Success",
                 position: "top-center",
                 withCloseButton: true,
-                autoClose: 5000,
-                message: "Faculty Created Successfully.",
-                color: "green",
+                ...createdAccountNotification(result, 'Faculty', { check: checkIcon, warning: warnIcon }),
             });
-            console.log('Form Submitted', formValues);
             setFormValues({
                 username: '',
                 first_name: '',
@@ -135,13 +129,13 @@ const FacultyCreationPage = () => {
                 phone: '',
                 address: '',
             });
-        } catch {
+        } catch (error) {
             showNotification({
                 title: 'Error',
                 icon: xIcon,
                 position: "top-center",
                 withCloseButton: true,
-                message: 'An error occurred while creating faculty.',
+                message: creationErrorMessage(error, 'Faculty'),
                 color: 'red',
             });
         } finally {
@@ -175,7 +169,7 @@ const FacultyCreationPage = () => {
         <Container size="lg">
             <PageHeader
                 title="Add Faculty"
-                subtitle="Create a new faculty account with department, designation and personal details."
+                subtitle="Create a new faculty account with department, designation and personal details. Login credentials are emailed to username@iiitdmj.ac.in."
             />
             <Card padding="lg" withBorder radius="lg">
                 <Progress value={progress} size="sm" radius="xl" mb="lg" />
