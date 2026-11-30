@@ -15,7 +15,6 @@ import {
   Divider,
   ActionIcon,
   Group,
-  Select,
   NumberInput,
   Switch,
   TextInput,
@@ -27,6 +26,7 @@ import {
   Stack,
   SegmentedControl,
 } from "@mantine/core";
+import { Select } from "../../../components/HoverSelect/HoverSelect";
 import {
   FaClock,
   FaTrash,

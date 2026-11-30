@@ -1,6 +1,7 @@
 /* eslint-disable react/prop-types */
 import { useMemo, useState } from "react";
-import { Button, Center, Group, Loader, Modal, Paper, Select, Stack, Text, TextInput } from "@mantine/core";
+import { Button, Center, Group, Loader, Modal, Paper, Stack, Text, TextInput } from "@mantine/core";
+import { Select } from "../../../components/HoverSelect/HoverSelect";
 import { FaFilter, FaPlus, FaSearch, FaUserPlus } from "react-icons/fa";
 import { notifications } from "@mantine/notifications";
 import { deleteBatch as deleteBatchApi } from "../../../api/UpcomingBatches";

@@ -1,6 +1,7 @@
 /* eslint-disable react/prop-types */
 import { useState } from "react";
-import { Box, CloseButton, Group, Modal, ScrollArea, SegmentedControl, Select, Stack, Text, ThemeIcon } from "@mantine/core";
+import { Box, CloseButton, Group, Modal, ScrollArea, SegmentedControl, Stack, Text, ThemeIcon } from "@mantine/core";
+import { Select } from "../../../components/HoverSelect/HoverSelect";
 import { FaUserPlus } from "react-icons/fa";
 import ExcelUploadFlow from "./ExcelUploadFlow";
 import ManualEntryForm from "./ManualEntryForm";

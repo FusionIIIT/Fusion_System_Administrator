@@ -6,11 +6,11 @@ import {
   Group,
   Modal,
   Paper,
-  Select,
   SimpleGrid,
   Stack,
   Text,
 } from "@mantine/core";
+import { Select } from "../../components/HoverSelect/HoverSelect";
 import { notifications } from "@mantine/notifications";
 import { FaSearch, FaTrashAlt } from "react-icons/fa";
 import PageHeader from "../../components/PageHeader/PageHeader";
