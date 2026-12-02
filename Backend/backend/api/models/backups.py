@@ -100,7 +100,9 @@ class BackupSchedule(models.Model):
     frequency = models.CharField(
         max_length=20, choices=FREQUENCY_CHOICES, default="daily"
     )
-    # time of day fields
+    # time of day fields. These (and day_of_week, day_of_month, cron_expression)
+    # are IST: api/scheduler.py builds every trigger in Asia/Kolkata. The help
+    # text below still says UTC only because changing it needs a migration.
     hour = models.IntegerField(default=2, help_text="Hour (0-23) in UTC")
     minute = models.IntegerField(default=0, help_text="Minute (0-59)")
     # weekly

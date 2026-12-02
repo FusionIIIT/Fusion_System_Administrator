@@ -200,21 +200,11 @@ class ScheduleTests(ConsoleAPITestCase):
 
     def setUp(self):
         super().setUp()
-        # We need to mock the scheduler to avoid actual job scheduling
-        self.patcher_scheduler = patch('api.scheduler.get_scheduler')
-        self.mock_scheduler_func = self.patcher_scheduler.start()
-        self.mock_scheduler = MagicMock()
-        self.mock_scheduler_func.return_value = self.mock_scheduler
-        self.mock_scheduler.running = True
-        
-        # Configure job mock for next_run_time to avoid Django trying to save a MagicMock to DB
-        mock_job = MagicMock()
-        mock_job.next_run_time = timezone.now() + timedelta(days=1)
-        self.mock_scheduler.get_job.return_value = mock_job
-        self.mock_scheduler.add_job.return_value = mock_job
-
-    def tearDown(self):
-        self.patcher_scheduler.stop()
+        # 'test_db' stands for a configured database (schedules may only
+        # target those).
+        patcher = patch('api.views.backups._alias_for_db_name', return_value='default')
+        patcher.start()
+        self.addCleanup(patcher.stop)
 
     def test_create_schedule_daily(self):
         url = reverse('save-schedule')
@@ -231,9 +221,9 @@ class ScheduleTests(ConsoleAPITestCase):
         schedule = BackupSchedule.objects.first()
         self.assertEqual(schedule.frequency, 'daily')
         self.assertEqual(schedule.hour, 3)
-        
-        # Verify scheduler.add_job was called
-        self.mock_scheduler.add_job.assert_called_once()
+        # No scheduler runs in the web app; it stores when the schedule runs
+        # next and the scheduler service picks it up (test_backup_scheduler).
+        self.assertIsNotNone(schedule.next_run_at)
 
     def test_list_schedules(self):
         BackupSchedule.objects.create(db_name='test_db')
@@ -259,8 +249,6 @@ class ScheduleTests(ConsoleAPITestCase):
         response = self.client.delete(url)
         self.assertEqual(response.status_code, status.HTTP_200_OK)
         self.assertEqual(BackupSchedule.objects.count(), 0)
-        
-        self.mock_scheduler.remove_job.assert_called()
 
     def test_preview_schedule(self):
         url = reverse('preview-next-runs')

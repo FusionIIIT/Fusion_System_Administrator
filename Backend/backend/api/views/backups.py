@@ -1,3 +1,4 @@
+import logging
 import os
 import re
 import subprocess
@@ -21,6 +22,8 @@ from rest_framework.response import Response
 from ..models import BackupRecord, BackupSchedule, HealthCheck, RestoreRecord
 
 # ── config ──────────────────────────────────────────────────────────────────────
+
+logger = logging.getLogger(__name__)
 
 BACKUP_DIR = Path(settings.BASE_DIR) / "backups"
 BACKUP_DIR.mkdir(parents=True, exist_ok=True)
@@ -753,7 +756,7 @@ def list_schedules(request):
 
 
 @api_view(["POST"])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsAdminUser])  # decides what is dumped, how often, and what is pruned
 def save_schedule(request):
     """
     Create or update a BackupSchedule for a given db_name.
@@ -767,19 +770,37 @@ def save_schedule(request):
             {"error": "db_name is required."}, status=status.HTTP_400_BAD_REQUEST
         )
 
+    # Only a configured database (the same rule as a manual backup): the name
+    # ends up in the pg_dump command line.
+    if _alias_for_db_name(db_name) is None:
+        return Response(
+            {"error": f"Unknown database '{db_name}'."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+
     frequency = request.data.get("frequency", "daily")
     enabled = request.data.get("enabled", True)
-    hour = int(request.data.get("hour", 2))
-    minute = int(request.data.get("minute", 0))
-    day_of_week = request.data.get("day_of_week")
-    day_of_month = request.data.get("day_of_month")
     cron_expression = request.data.get("cron_expression", "")
-    retain_last_n = int(request.data.get("retain_last_n", 7))
-
-    if day_of_week is not None:
-        day_of_week = int(day_of_week)
-    if day_of_month is not None:
-        day_of_month = int(day_of_month)
+    try:
+        hour = int(request.data.get("hour", 2))
+        minute = int(request.data.get("minute", 0))
+        retain_last_n = int(request.data.get("retain_last_n", 7))
+        day_of_week = request.data.get("day_of_week")
+        day_of_month = request.data.get("day_of_month")
+        if day_of_week is not None:
+            day_of_week = int(day_of_week)
+        if day_of_month is not None:
+            day_of_month = int(day_of_month)
+    except (TypeError, ValueError):
+        return Response(
+            {"error": "hour, minute, day_of_week, day_of_month and retain_last_n must be numbers."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
+    if retain_last_n < 0:
+        return Response(
+            {"error": "retain_last_n must be 0 (keep all) or more."},
+            status=status.HTTP_400_BAD_REQUEST,
+        )
 
     # validate cron expression if custom
     if frequency == "custom" and cron_expression:
@@ -791,6 +812,20 @@ def save_schedule(request):
                 },
                 status=status.HTTP_400_BAD_REQUEST,
             )
+
+    # Refuse a timing the scheduler could not run, or one more often than
+    # hourly, before anything is saved.
+    try:
+        sched_module.check_min_interval(sched_module.build_trigger(BackupSchedule(
+            frequency=frequency,
+            hour=hour,
+            minute=minute,
+            day_of_week=day_of_week,
+            day_of_month=day_of_month,
+            cron_expression=cron_expression,
+        )))
+    except ValueError as e:
+        return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
 
     sched, created = BackupSchedule.objects.update_or_create(
         db_name=db_name,
@@ -806,16 +841,12 @@ def save_schedule(request):
         },
     )
 
-    # register / update the APScheduler job
+    # The scheduler service picks the schedule up within a minute; here we
+    # only store when it will next run.
     try:
-        sched_module.register_schedule(sched)
+        sched_module.refresh_next_run(sched)
     except ValueError as e:
         return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
-    except Exception as e:
-        return Response(
-            {"error": f"Schedule saved but failed to register job: {e}"},
-            status=status.HTTP_500_INTERNAL_SERVER_ERROR,
-        )
 
     sched.refresh_from_db()
     return Response(
@@ -825,7 +856,7 @@ def save_schedule(request):
 
 
 @api_view(["POST"])
-@permission_classes([IsAuthenticated])
+@permission_classes([IsAdminUser])
 def toggle_schedule(request, schedule_id):
     """Enable or disable a schedule without deleting it."""
     from .. import scheduler as sched_module
@@ -841,9 +872,9 @@ def toggle_schedule(request, schedule_id):
     sched.save(update_fields=["enabled", "updated_at"])
 
     try:
-        sched_module.register_schedule(sched)
-    except Exception:
-        pass
+        sched_module.refresh_next_run(sched)
+    except ValueError:
+        logger.exception("Schedule %s has invalid timing", sched.db_name)
 
     sched.refresh_from_db()
     return Response(_serialize_schedule(sched))
@@ -852,9 +883,7 @@ def toggle_schedule(request, schedule_id):
 @api_view(["DELETE"])
 @permission_classes([IsAdminUser])  # destructive: removes a schedule + its job
 def delete_schedule(request, schedule_id):
-    """Delete a schedule and remove the APScheduler job."""
-    from .. import scheduler as sched_module
-
+    """Delete a schedule; the scheduler service drops its job within a minute."""
     try:
         sched = BackupSchedule.objects.get(id=schedule_id)
     except BackupSchedule.DoesNotExist:
@@ -862,7 +891,6 @@ def delete_schedule(request, schedule_id):
             {"error": "Schedule not found."}, status=status.HTTP_404_NOT_FOUND
         )
 
-    sched_module.deregister_schedule(sched.db_name)
     sched.delete()
     return Response({"message": "Schedule deleted."})
 
@@ -897,7 +925,7 @@ def preview_next_runs(request):
     from .. import scheduler as sched_module
 
     try:
-        trigger = sched_module._build_trigger(fake)
+        trigger = sched_module.build_trigger(fake)
     except ValueError as e:
         return Response({"error": str(e)}, status=status.HTTP_400_BAD_REQUEST)
 

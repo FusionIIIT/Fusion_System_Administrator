@@ -1,0 +1,19 @@
+[Unit]
+Description=Run the System Administrator's scheduled backups (times are IST)
+After=network.target postgresql.service
+
+[Service]
+User=fusion
+Group=www-data
+WorkingDirectory=/home/fusion/Fusion_System_Administrator/Backend/backend
+# pg_dump is in /usr/bin: Environment="PATH=..." replaces the PATH, so the
+# system directories must be listed, not only the venv.
+Environment="PATH=/home/fusion/Fusion_System_Administrator/venv/bin:/usr/local/bin:/usr/bin:/bin"
+ExecStart=/home/fusion/Fusion_System_Administrator/venv/bin/python manage.py run_backup_scheduler
+# One copy only: the command holds Backend/backups/.backup-scheduler.lock and
+# refuses to start a second one.
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
