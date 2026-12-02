@@ -6,6 +6,9 @@ import {
 } from "react-router-dom";
 import { MantineProvider } from "@mantine/core";
 import "@mantine/core/styles.css";
+// The calendar of every DateInput (date of birth and the like) is styled by
+// this sheet; without it the picker opens as bare text. Must follow core.
+import "@mantine/dates/styles.css";
 
 import { theme } from "./theme.js";
 import { AuthProvider } from "./context/AuthContext.jsx";
