@@ -561,6 +561,17 @@ def _ist(value):
     return value.astimezone(DISPLAY_TZ).strftime("%d-%m-%Y %H:%M:%S")
 
 
+# Log text comes from anyone who can send a request (paths, user agents, usernames).
+# A cell starting with one of these would run as a formula in a spreadsheet.
+FORMULA_PREFIXES = ("=", "+", "-", "@", "\t", "\r")
+
+
+def _cell(value):
+    if isinstance(value, str) and value.startswith(FORMULA_PREFIXES):
+        return "'" + value
+    return value
+
+
 def csv_response(filename, columns, rows):
     """rows: an iterable of dicts. Times go out in IST; at most CSV_CAP rows."""
     response = HttpResponse(content_type="text/csv")
@@ -572,6 +583,6 @@ def csv_response(filename, columns, rows):
         if written >= CSV_CAP:
             response["X-Truncated"] = "1"
             break
-        writer.writerow([_ist(row.get(c)) if c == "ts" else row.get(c, "") for c in columns])
+        writer.writerow([_ist(row.get(c)) if c == "ts" else _cell(row.get(c, "")) for c in columns])
         written += 1
     return response

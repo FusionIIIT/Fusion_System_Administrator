@@ -291,6 +291,15 @@ class RobustnessTests(LogsApiBase):
         self.assertEqual(self.get("logs-events", app="nope").status_code, 400)
         self.assertEqual(self.get("logs-events", page="x").status_code, 400)
 
+    def test_csv_cells_cannot_become_formulas(self):
+        self.request_row(1, user_agent='=HYPERLINK("http://evil.example","x")', path="+cmd|' /C calc'!A0")
+        self.request_row(2, user_agent="@SUM(1+1)", path="-2+3")
+        response = self.get("logs-requests", export="csv")
+        rows = list(csv.reader(io.StringIO(response.content.decode())))
+        cells = [cell for row in rows[1:] for cell in row]
+        self.assertFalse([c for c in cells if c[:1] in ("=", "+", "-", "@")], cells)
+        self.assertIn("'=HYPERLINK(\"http://evil.example\",\"x\")", cells)
+
     def test_csv_cap_sets_truncated_header(self):
         from ..logs import queries
         for m in range(3):
