@@ -84,6 +84,8 @@ CREATE TRIGGER sysadmin_role_history_trg
 
 -- Initial load: everyone's current roles, once. held_at is when the row was
 -- last saved, so the page shows these as "on or before" that time.
+-- Skipped when fusion.skip_initial_load is 'on': the System Admin sets it
+-- after a restore, when it is about to put the saved history back.
 INSERT INTO sysadmin_role_history
     (action, user_id, username, designation_id, designation,
      working_id, working_username, changed_at, recorded_at,
@@ -95,4 +97,5 @@ FROM globals_holdsdesignation h
 LEFT JOIN auth_user u ON u.id = h.user_id
 LEFT JOIN auth_user w ON w.id = h.working_id
 LEFT JOIN globals_designation d ON d.id = h.designation_id
-WHERE NOT EXISTS (SELECT 1 FROM sysadmin_role_history);
+WHERE NOT EXISTS (SELECT 1 FROM sysadmin_role_history)
+  AND current_setting('fusion.skip_initial_load', true) IS DISTINCT FROM 'on';

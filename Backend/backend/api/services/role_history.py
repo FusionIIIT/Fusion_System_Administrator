@@ -12,7 +12,8 @@ from django.conf import settings
 from django.db import connections, transaction
 from django.utils import timezone
 
-from ..models.erp import AuthUser, RoleHistory
+from ..models.erp import AuthUser, GlobalsDesignation, GlobalsHoldsdesignation, RoleHistory
+from ..models.role_history_buffer import RoleHistoryRestoreBuffer
 
 INSTALL_SQL = settings.BASE_DIR / "ops" / "role_history.sql"
 
@@ -198,3 +199,91 @@ def periods(person="", role="", state="all", date_from=None, date_to=None, inclu
         "tracking_started": _iso(min(loaded)) if loaded else None,
         "tracking_active": tracking_active(),
     }
+
+
+# ---------------------------------------------------------------------------
+# Keeping history across a database restore
+# ---------------------------------------------------------------------------
+HISTORY_FIELDS = ("action", "user_id", "username", "designation_id", "designation", "working_id",
+                  "working_username", "changed_at", "recorded_at", "actor", "app", "db_user", "note")
+
+
+def _merge_key(row):
+    return (row.action, row.user_id, row.designation_id, row.changed_at, row.recorded_at)
+
+
+def _history_table_exists(using="default"):
+    with connections[using].cursor() as cursor:
+        return RoleHistory._meta.db_table in connections[using].introspection.table_names(cursor)
+
+
+def before_restore(restore_id):
+    """Copy the whole history into system_db; returns the number of rows (0 if not installed)."""
+    if not _history_table_exists():
+        return 0
+    copies = [RoleHistoryRestoreBuffer(restore_id=restore_id, **{f: getattr(row, f) for f in HISTORY_FIELDS})
+              for row in RoleHistory.objects.order_by("id").iterator()]
+    RoleHistoryRestoreBuffer.objects.bulk_create(copies, batch_size=1000)
+    return len(copies)
+
+
+def _db_user(using="default"):
+    with connections[using].cursor() as cursor:
+        cursor.execute("SELECT current_user")
+        return cursor.fetchone()[0][:64]
+
+
+def reconcile(actor, note, app=RESTORE_APP):
+    """Write the removed/assigned rows that make history agree with the roles held now.
+
+    Used after a restore and by the repair command: any role held now with no open
+    period gets an 'assigned', any open period no longer held gets a 'removed'.
+    Returns (removed, assigned).
+    """
+    now = timezone.now()
+    open_now = open_periods()
+    held = {}
+    for user_id, designation_id, working_id in GlobalsHoldsdesignation.objects.values_list(
+            "user_id", "designation_id", "working_id"):
+        held.setdefault((user_id, designation_id), working_id)
+    db_user = _db_user()
+    common = dict(changed_at=now, recorded_at=now, actor=actor or None, app=app, db_user=db_user, note=note)
+
+    rows = []
+    for key, start in open_now.items():
+        if key not in held:
+            rows.append(RoleHistory(action="removed", user_id=start.user_id, username=start.username,
+                                    designation_id=start.designation_id, designation=start.designation,
+                                    working_id=start.working_id, working_username=start.working_username,
+                                    **common))
+    removed = len(rows)
+
+    missing = [key for key in held if key not in open_now]
+    ids = {uid for key in missing for uid in (key[0], held[key]) if uid is not None}
+    usernames = dict(AuthUser.objects.filter(id__in=ids).values_list("id", "username"))
+    roles = dict(GlobalsDesignation.objects.filter(id__in={k[1] for k in missing}).values_list("id", "name"))
+    for user_id, designation_id in missing:
+        working_id = held[(user_id, designation_id)]
+        rows.append(RoleHistory(action="assigned", user_id=user_id, username=usernames.get(user_id),
+                                designation_id=designation_id, designation=roles.get(designation_id),
+                                working_id=working_id, working_username=usernames.get(working_id), **common))
+    RoleHistory.objects.bulk_create(rows, batch_size=1000)
+    return removed, len(rows) - removed
+
+
+def after_restore(restore_id, operator, label):
+    """Reinstall tracking, merge the saved history back, then reconcile with the restored roles."""
+    saved = RoleHistoryRestoreBuffer.objects.filter(restore_id=restore_id)
+    with transaction.atomic(using="default"):
+        if saved.exists():
+            # The saved history is about to go back in: no fresh initial load.
+            with connections["default"].cursor() as cursor:
+                cursor.execute("SELECT set_config('fusion.skip_initial_load', 'on', true)")
+        install()
+    present = {_merge_key(row) for row in RoleHistory.objects.all().iterator()}
+    missing = [RoleHistory(**{f: getattr(row, f) for f in HISTORY_FIELDS})
+               for row in saved.order_by("changed_at", "id").iterator() if _merge_key(row) not in present]
+    RoleHistory.objects.bulk_create(missing, batch_size=1000)
+    removed, assigned = reconcile(actor=operator, app=RESTORE_APP, note=f"restore {label}")
+    saved.delete()
+    return {"merged": len(missing), "reconciled_removed": removed, "reconciled_assigned": assigned}

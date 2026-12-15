@@ -1,6 +1,7 @@
 from .archive import ArchiveLog
 from .backups import BackupRecord, BackupSchedule, HealthCheck, RestoreRecord
 from .faculty_status import STATUS_CHOICES, FacultyStatusChange
+from .role_history_buffer import RoleHistoryRestoreBuffer
 from .batches import (
     BatchConfiguration,
     StudentBatchUpload,
@@ -45,6 +46,7 @@ __all__ = [
     "Programme",
     "RestoreRecord",
     "RoleHistory",
+    "RoleHistoryRestoreBuffer",
     "STATUS_CHOICES",
     "Staff",
     "Student",

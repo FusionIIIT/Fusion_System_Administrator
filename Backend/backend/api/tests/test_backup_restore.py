@@ -183,6 +183,24 @@ class BackupRestoreTests(ConsoleAPITestCase):
         self.assertEqual(restore.status, 'success')
         self.assertEqual(restore.source_backup, backup_record)
 
+    def test_role_history_hook_errors_are_noted_without_failing_restore(self):
+        backup_record = BackupRecord.objects.create(
+            db_name=sorted(RESTORABLE_DB_NAMES)[0],
+            status='success',
+            file_path=os.path.join(self.test_backup_dir, f"{uuid.uuid4()}.dump")
+        )
+        with open(backup_record.file_path, 'w') as f:
+            f.write("dummy dump content")
+        with patch('api.views.backups.role_history.before_restore', side_effect=RuntimeError("no table")), \
+                patch('api.views.backups.role_history.after_restore', side_effect=RuntimeError("boom")) as after:
+            response = self.client.post(reverse('restore-backup', args=[backup_record.id]))
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+        restore = RestoreRecord.objects.get()
+        self.assertEqual(restore.status, 'success')
+        self.assertIn("Role history: before restore: no table", restore.error_message)
+        self.assertIn("Role history: after restore: boom", restore.error_message)
+        self.assertEqual(after.call_args[0][1], "operator")
+
     def test_restore_backup_not_found(self):
         url = reverse('restore-backup', args=[uuid.uuid4()])
         response = self.client.post(url)

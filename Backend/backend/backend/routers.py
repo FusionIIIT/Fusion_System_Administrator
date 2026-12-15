@@ -11,7 +11,8 @@ class SystemDBRouter:
         the four backup/restore/schedule/health models. Kept off fusionlab so a
         fusionlab restore can't wipe the very log of restores.
       * the archive log and the faculty service-status history
-        (``archivelog``, ``facultystatuschange``).
+        (``archivelog``, ``facultystatuschange``), and the role-history copy
+        held across an ERP restore (``rolehistoryrestorebuffer``).
 
     Everything else (the api app's ``managed=False`` ERP models) stays on
     ``default``.
@@ -33,7 +34,7 @@ class SystemDBRouter:
     # Individual api models (managed=True) that live in system_db. The rest of
     # the api app (managed=False ERP tables) stays on default.
     system_models = {'backuprecord', 'restorerecord', 'backupschedule', 'healthcheck', 'archivelog',
-                     'facultystatuschange'}
+                     'facultystatuschange', 'rolehistoryrestorebuffer'}
 
     def _routes_to_system(self, app_label, model_name=None):
         if app_label in self.route_app_labels:
