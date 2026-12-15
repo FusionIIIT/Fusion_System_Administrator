@@ -12,6 +12,7 @@ from rest_framework.permissions import IsAdminUser
 from rest_framework import status
 from rest_framework.views import APIView
 from ..models import GlobalsDesignation, GlobalsHoldsdesignation, GlobalsModuleaccess, AuthUser, Batch, Student, GlobalsDepartmentinfo, Programme, GlobalsFaculty, Staff
+from ..services.role_history import acting_as
 from ..serializers import GlobalExtraInfoSerializer, GlobalsDesignationSerializer, GlobalsModuleaccessSerializer, AuthUserSerializer, GlobalsHoldsDesignationSerializer, StudentSerializer, GlobalsFacultySerializer, GlobalsDepartmentinfoSerializer, BatchSerializer, ProgrammeSerializer, StaffSerializer, ViewStudentsWithFiltersSerializer, ViewStaffWithFiltersSerializer, ViewFacultyWithFiltersSerializer
 from io import StringIO
 from ..services.users import create_password, generate_random_password, send_email, mail_to_user, configure_password_mail, add_user_extra_info, add_user_designation_info, add_student_info
@@ -79,17 +80,20 @@ def update_user_roles(request):
 
     roles_to_remove = existing_role_names - processed_roles_to_add
 
-    GlobalsHoldsdesignation.objects.filter(user=user, designation__name__in=roles_to_remove).delete()
+    # One transaction, tagged with the operator for role history: an unknown
+    # role now leaves the user's roles as they were instead of half-updated.
+    with acting_as(request.user.username):
+        GlobalsHoldsdesignation.objects.filter(user=user, designation__name__in=roles_to_remove).delete()
 
-    for role_name in processed_roles_to_add:
-        if role_name not in existing_role_names:
-            designation = get_object_or_404(GlobalsDesignation, name=role_name)
-            GlobalsHoldsdesignation.objects.create(
-                held_at=timezone.now(),
-                designation=designation,
-                user=user,
-                working=user
-            )
+        for role_name in processed_roles_to_add:
+            if role_name not in existing_role_names:
+                designation = get_object_or_404(GlobalsDesignation, name=role_name)
+                GlobalsHoldsdesignation.objects.create(
+                    held_at=timezone.now(),
+                    designation=designation,
+                    user=user,
+                    working=user
+                )
 
     return Response({"message": "User roles updated successfully."}, status=status.HTTP_200_OK)
         

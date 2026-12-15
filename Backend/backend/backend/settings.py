@@ -211,6 +211,9 @@ DATABASES = {
         "PASSWORD": env("DB_PASSWORD", default="postgres"),
         "HOST": env("DB_HOST", default="localhost"),
         "PORT": env("DB_PORT", default="5432"),
+        # Lets the role-history trigger tell the System Admin's changes from
+        # the Fusion app's and from database tools (see ops/role_history.sql).
+        "OPTIONS": {"application_name": "fusion_sysadmin"},
     },
     "system_db": {
         "ENGINE": "django.db.backends.postgresql",
