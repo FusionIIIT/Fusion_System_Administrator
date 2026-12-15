@@ -11,7 +11,13 @@ from contextlib import contextmanager
 
 from django.conf import settings
 from django.db import connections, transaction
+from django.db.models import Min
 from django.utils import timezone
+
+try:
+    from zoneinfo import ZoneInfo
+except ImportError:                     # Python 3.8: Django 4.2 installs the backport
+    from backports.zoneinfo import ZoneInfo
 
 from ..models.erp import AuthUser, GlobalsDesignation, GlobalsHoldsdesignation, RoleHistory
 from ..models.role_history_buffer import RoleHistoryRestoreBuffer
@@ -56,6 +62,9 @@ def acting_as(operator, using="default"):
 # ---------------------------------------------------------------------------
 SYSADMIN_APP = "fusion_sysadmin"
 RESTORE_APP = "database restore"
+REPAIR_APP = "role history repair"
+# The page shows times in IST, so a date filter means an Indian calendar day.
+DISPLAY_TZ = ZoneInfo("Asia/Kolkata")
 INITIAL_NOTE = "initial load"
 STUDENT_ROLE = "student"
 STATES = ("all", "holding", "removed")
@@ -69,6 +78,8 @@ def source_label(row):
         return f"System Admin: {row.actor}" if row.actor else "System Admin"
     if row.app == RESTORE_APP:
         return f"Database restore: {row.actor}" if row.actor else "Database restore"
+    if row.app == REPAIR_APP:
+        return "Role history repair"
     if not row.app:
         return "Fusion app"
     return f"Database: {row.app} ({row.db_user})"
@@ -85,9 +96,10 @@ def format_duration(start, end):
     days = int(seconds // 86400)
     if days < 31:
         return "1 day" if days == 1 else f"{days} days"
+    # 30-day months, capped at 11 so 360-364 days never reads "12 mo".
     if days < 365:
-        return f"{days // 30} mo"
-    years, months = days // 365, (days % 365) // 30
+        return f"{min(days // 30, 11)} mo"
+    years, months = days // 365, min((days % 365) // 30, 11)
     return f"{years} yr {months} mo" if months else f"{years} yr"
 
 
@@ -114,7 +126,9 @@ def _pair(events):
 
 
 def _ordered_events():
-    return RoleHistory.objects.order_by("changed_at", "id")
+    # Light named rows, not model instances: this runs on every page load.
+    return list(RoleHistory.objects.order_by("changed_at", "id")
+                .values_list("id", *HISTORY_FIELDS, named=True))
 
 
 def open_periods():
@@ -139,7 +153,7 @@ def _iso(value):
 
 
 def _day_bounds(date_from, date_to):
-    tz = timezone.get_current_timezone()
+    tz = DISPLAY_TZ
     start = timezone.make_aware(datetime.datetime.combine(date_from, datetime.time.min), tz) if date_from else None
     end = timezone.make_aware(datetime.datetime.combine(date_to, datetime.time.max), tz) if date_to else None
     return start, end
@@ -150,15 +164,11 @@ def periods(person="", role="", state="all", date_from=None, date_to=None, inclu
         # Code deployed, install not run yet: say so instead of failing.
         return {"success": True, "results": [], "count": 0, "roles": [],
                 "tracking_started": None, "tracking_active": False}
-    events = list(_ordered_events())
-    pairs = _pair(events)
-    user_ids = {row.user_id for pair in pairs for row in pair if row is not None and row.user_id is not None}
-    names = {u.id: f"{u.first_name} {u.last_name}".strip() or u.username
-             for u in AuthUser.objects.filter(id__in=user_ids).only("id", "first_name", "last_name", "username")}
+    pairs = _pair(_ordered_events())
     term = (person or "").strip().lower()
     start_bound, end_bound = _day_bounds(date_from, date_to)
 
-    results = []
+    kept = []
     for assigned, removed in pairs:
         row = assigned or removed
         role_name = row.designation or ""
@@ -176,6 +186,15 @@ def periods(person="", role="", state="all", date_from=None, date_to=None, inclu
             continue
         if start_bound and end and end < start_bound:
             continue
+        kept.append((assigned, removed, row, role_name, start, end))
+
+    # Names only for the periods that survived the other filters.
+    user_ids = {k[2].user_id for k in kept if k[2].user_id is not None}
+    names = {u.id: f"{u.first_name} {u.last_name}".strip() or u.username
+             for u in AuthUser.objects.filter(id__in=user_ids).only("id", "first_name", "last_name", "username")}
+    now = timezone.now()
+    results = []
+    for assigned, removed, row, role_name, start, end in kept:
         username = row.username or (f"#{row.user_id}" if row.user_id is not None else "unknown")
         full_name = names.get(row.user_id, username)
         if term and term not in username.lower() and term not in full_name.lower():
@@ -188,7 +207,7 @@ def periods(person="", role="", state="all", date_from=None, date_to=None, inclu
             "assigned_at": _iso(start),
             "assigned_exact": not (assigned is not None and assigned.note == INITIAL_NOTE),
             "removed_at": _iso(end),
-            "duration": format_duration(start, end or timezone.now()) if start else "",
+            "duration": format_duration(start, end or now) if start else "",
             "assigned_by": source_label(assigned) if assigned else "unknown (before tracking)",
             "removed_by": source_label(removed) if removed else "",
             "acting": acting,
@@ -197,13 +216,16 @@ def periods(person="", role="", state="all", date_from=None, date_to=None, inclu
     # Newest assignment first; periods with no recorded start go last.
     results.sort(key=lambda r: r["assigned_at"] or "", reverse=True)
     results.sort(key=lambda r: r["assigned_at"] is None)
-    loaded = [row.recorded_at for row in events if row.note == INITIAL_NOTE]
+    roles = sorted({row.designation for pair in pairs for row in pair if row is not None and row.designation})
+    if not include_students:
+        roles = [r for r in roles if r.lower() != STUDENT_ROLE]
+    started = RoleHistory.objects.filter(note=INITIAL_NOTE).aggregate(first=Min("recorded_at"))["first"]
     return {
         "success": True,
         "results": results,
         "count": len(results),
-        "roles": sorted({row.designation for row in events if row.designation}),
-        "tracking_started": _iso(min(loaded)) if loaded else None,
+        "roles": roles,
+        "tracking_started": _iso(started),
         "tracking_active": tracking_active(),
     }
 
@@ -247,6 +269,17 @@ def reconcile(actor, note, app=RESTORE_APP):
     period gets an 'assigned', any open period no longer held gets a 'removed'.
     Returns (removed, assigned).
     """
+    with transaction.atomic(using="default"):
+        conn = connections["default"]
+        if conn.vendor == "postgresql":
+            # Hold off role writes while history and roles are read and compared;
+            # a change landing between the two reads would otherwise be logged twice.
+            with conn.cursor() as cursor:
+                cursor.execute("LOCK TABLE globals_holdsdesignation IN SHARE MODE")
+        return _reconcile_locked(actor, note, app)
+
+
+def _reconcile_locked(actor, note, app):
     now = timezone.now()
     open_now = open_periods()
     held = {}
@@ -320,4 +353,4 @@ def after_restore(restore_id, operator, label):
 
 def repair():
     """Reinstall tracking and bring history in line (management command role_history_repair)."""
-    return _restore_saved_history(actor="command: role_history_repair", note="repair", app=RESTORE_APP)
+    return _restore_saved_history(actor="command: role_history_repair", note="repair", app=REPAIR_APP)

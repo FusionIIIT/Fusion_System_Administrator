@@ -1,3 +1,4 @@
+import datetime
 import os
 import shutil
 import tempfile
@@ -220,6 +221,36 @@ class BackupRestoreTests(ConsoleAPITestCase):
             self.client.post(reverse('restore-backup', args=[backup_record.id]))
         self.assertEqual(seen, ['in_progress'])
         self.assertEqual(RestoreRecord.objects.get().status, 'success')
+
+    def _restorable_backup(self):
+        backup_record = BackupRecord.objects.create(
+            db_name=sorted(RESTORABLE_DB_NAMES)[0], status='success',
+            file_path=os.path.join(self.test_backup_dir, f"{uuid.uuid4()}.dump"))
+        with open(backup_record.file_path, 'w') as f:
+            f.write("dummy dump content")
+        return backup_record
+
+    def test_restore_refused_while_another_is_running(self):
+        backup_record = self._restorable_backup()
+        RestoreRecord.objects.create(db_name=backup_record.db_name, status="in_progress")
+        response = self.client.post(reverse('restore-backup', args=[backup_record.id]))
+        self.assertEqual(response.status_code, status.HTTP_409_CONFLICT)
+        self.assertEqual(RestoreRecord.objects.count(), 1)
+
+    def test_stale_running_restore_does_not_block(self):
+        backup_record = self._restorable_backup()
+        stale = RestoreRecord.objects.create(db_name=backup_record.db_name, status="in_progress")
+        RestoreRecord.objects.filter(pk=stale.pk).update(started_at=timezone.now() - timedelta(hours=2))
+        with patch('api.views.backups.role_history.before_restore', return_value=0), \
+                patch('api.views.backups.role_history.after_restore', return_value={}):
+            response = self.client.post(reverse('restore-backup', args=[backup_record.id]))
+        self.assertEqual(response.status_code, status.HTTP_201_CREATED)
+
+    def test_restore_label_is_in_ist(self):
+        record = RestoreRecord.objects.create(
+            db_name="x", status="success",
+            source_backup_created_at=timezone.make_aware(datetime.datetime(2026, 12, 1, 20, 0), datetime.timezone.utc))
+        self.assertEqual(backup_views._restore_label(record.id), "backup 2026-12-02 01:30")
 
     def test_restore_backup_not_found(self):
         url = reverse('restore-backup', args=[uuid.uuid4()])

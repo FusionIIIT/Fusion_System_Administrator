@@ -57,8 +57,8 @@ BEGIN
         (SELECT name FROM globals_designation WHERE id = p_designation_id),
         p_working_id,
         (SELECT username FROM auth_user WHERE id = p_working_id),
-        now(),
-        now(),
+        clock_timestamp(),           -- the moment of this change, not its transaction's start
+        clock_timestamp(),
         left(NULLIF(current_setting('fusion.actor', true), ''), 150),
         left(coalesce(current_setting('application_name', true), ''), 64),
         left(session_user, 64),      -- the login; current_user is the trigger's owner here

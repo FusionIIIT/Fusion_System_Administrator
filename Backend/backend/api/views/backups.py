@@ -26,6 +26,9 @@ from ..services import role_history
 
 logger = logging.getLogger(__name__)
 
+# pg_restore times out after 10 minutes; a restore "running" for longer is dead.
+RESTORE_STALE_AFTER = timedelta(minutes=30)
+
 BACKUP_DIR = Path(settings.BASE_DIR) / "backups"
 BACKUP_DIR.mkdir(parents=True, exist_ok=True)
 
@@ -426,7 +429,7 @@ def _restore_label(restore_record_id):
     taken = record.source_backup_created_at if record else None
     if not taken:
         return "backup"
-    return "backup " + timezone.localtime(taken).strftime("%Y-%m-%d %H:%M")
+    return "backup " + timezone.localtime(taken, role_history.DISPLAY_TZ).strftime("%Y-%m-%d %H:%M")
 
 
 def _note_restore_problems(restore_record_id, problems):
@@ -660,6 +663,16 @@ def restore_backup(request, backup_id):
         return Response(
             {"error": "Backup file not found on disk."},
             status=status.HTTP_404_NOT_FOUND,
+        )
+
+    # One restore at a time: a second one would interleave with the first's
+    # pg_restore and its role-history copy. A record left running for longer than
+    # pg_restore's own timeout is from a crashed worker and does not block.
+    if RestoreRecord.objects.filter(
+            status="in_progress", started_at__gte=timezone.now() - RESTORE_STALE_AFTER).exists():
+        return Response(
+            {"error": "Another restore is still running. Wait for it to finish."},
+            status=status.HTTP_409_CONFLICT,
         )
 
     restore_record = RestoreRecord.objects.create(

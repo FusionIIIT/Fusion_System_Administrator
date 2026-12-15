@@ -64,3 +64,13 @@ class RoleHistoryActorTests(APITestCase):
         IamUser.objects.create(erp_user_id=self.user.id, username=self.user.username, kind="faculty")
         call_command("assign_role", "--user", self.user.username, "--designation", "HOD", stdout=StringIO())
         self.assertEqual(self.history()[0].actor, "command: assign_role")
+
+    def test_actor_is_restored_when_a_nested_block_fails(self):
+        with acting_as("outer"):
+            try:
+                with acting_as("inner"):
+                    raise RuntimeError("boom")
+            except RuntimeError:
+                pass
+            self.factory.holds(self.user, "HOD")
+        self.assertEqual(self.history()[0].actor, "outer")

@@ -219,3 +219,23 @@ class RoleHistoryTriggerTests(TestCase):
         install()
         self.factory.holds(self.user, "HOD")
         self.assertEqual(len(self.rows()), 1)
+
+    def test_changes_in_one_transaction_get_increasing_times(self):
+        """changed_at is the time of each change, not the start of its transaction,
+        so pairing by time follows the real order."""
+        fresh_install()
+        with transaction.atomic():
+            holds = self.factory.holds(self.user, "HOD")
+            with connection.cursor() as c:
+                c.execute("SELECT pg_sleep(0.01)")
+            holds.delete()
+        assigned, removed = self.rows()
+        self.assertLess(assigned.changed_at, removed.changed_at)
+
+    def test_django_user_delete_cascade_logs_removal(self):
+        fresh_install()
+        self.factory.holds(self.user, "HOD")
+        username = self.user.username
+        AuthUser.objects.filter(pk=self.user.pk).delete()      # Django's own cascade
+        removed = self.rows(action="removed")
+        self.assertEqual([(r.username, r.designation) for r in removed], [(username, "HOD")])

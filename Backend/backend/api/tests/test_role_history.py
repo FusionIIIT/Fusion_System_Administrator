@@ -92,6 +92,7 @@ class PeriodTests(TestCase):
         self.assertEqual(label("psql", None), "Database: psql (postgres)")
         self.assertEqual(label("database restore", "op"), "Database restore: op")
         self.assertEqual(label("initial load", None, note="initial load"), "Held when tracking started")
+        self.assertEqual(label("role history repair", "command: role_history_repair"), "Role history repair")
 
     def test_format_duration(self):
         def d(**kw):
@@ -101,6 +102,7 @@ class PeriodTests(TestCase):
         self.assertEqual(d(days=1), "1 day")
         self.assertEqual(d(days=12), "12 days")
         self.assertEqual(d(days=70), "2 mo")
+        self.assertEqual(d(days=362), "11 mo")
         self.assertEqual(d(days=365 + 92), "1 yr 3 mo")
         self.assertEqual(d(days=730), "2 yr")
         self.assertEqual(svc.format_duration(None, T0), "")
@@ -131,11 +133,21 @@ class PeriodTests(TestCase):
         self.assertEqual(next(r for r in rows if r["role"] == "HOD")["full_name"],
                          f"{person.first_name} {person.last_name}")
 
+    def test_date_filter_uses_indian_days(self):
+        """Removed 13-01-2026 03:00 IST (12-01 21:30 UTC): the page shows 13-01,
+        so a From of 13-01-2026 must include it."""
+        removed_at = timezone.make_aware(datetime.datetime(2026, 1, 12, 21, 30), datetime.timezone.utc)
+        event("assigned", "u1", "HOD", at(-5))
+        event("removed", "u1", "HOD", removed_at)
+        rows = self.results(date_from=datetime.date(2026, 1, 13), date_to=datetime.date(2026, 1, 13))
+        self.assertEqual([r["role"] for r in rows], ["HOD"])
+
     def test_roles_list_and_tracking_active_on_sqlite(self):
         event("assigned", "u1", "HOD", at(0))
         event("assigned", "21BCS001", "student", at(0))
         result = svc.periods()
-        self.assertEqual(result["roles"], ["HOD", "student"])
+        self.assertEqual(result["roles"], ["HOD"])          # student hidden with the switch off
+        self.assertEqual(svc.periods(include_students=True)["roles"], ["HOD", "student"])
         self.assertIsNone(result["tracking_active"])
         self.assertIsNone(svc.tracking_active())
 

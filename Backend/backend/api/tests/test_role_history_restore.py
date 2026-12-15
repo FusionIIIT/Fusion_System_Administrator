@@ -98,7 +98,7 @@ class RoleHistoryRestoreTests(TestCase):
         out = StringIO()
         call_command("role_history_repair", stdout=out)
         self.assertTrue(svc.tracking_active())
-        self.assertEqual(self.events(self.b), [("assigned", "database restore", "command: role_history_repair")])
+        self.assertEqual(self.events(self.b), [("assigned", "role history repair", "command: role_history_repair")])
         self.assertEqual(RoleHistory.objects.get(user_id=self.b.id).note, "repair")
         self.assertIn("1 assigned", out.getvalue())
 
@@ -129,3 +129,19 @@ class RoleHistoryRestoreTests(TestCase):
             with self.assertRaises(RuntimeError):
                 svc.after_restore(uuid.uuid4(), "op", "b")
         self.assertTrue(svc.tracking_active())
+
+    def test_reconcile_locks_role_table_against_writes(self):
+        """A live role change between reconcile's two reads would be logged twice."""
+        seen = []
+        real = svc.open_periods
+
+        def spy():
+            with connection.cursor() as c:
+                c.execute("SELECT mode FROM pg_locks WHERE pid = pg_backend_pid() "
+                          "AND relation = 'globals_holdsdesignation'::regclass")
+                seen.extend(row[0] for row in c.fetchall())
+            return real()
+
+        with patch.object(svc, "open_periods", side_effect=spy):
+            svc.reconcile(actor="op", note="t")
+        self.assertIn("ShareLock", seen)
