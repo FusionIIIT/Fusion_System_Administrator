@@ -6,6 +6,9 @@
 -- missing, the function is replaced, the trigger is recreated, and the
 -- initial load runs only while the history table is empty.
 --
+-- Run it as the database user the System Admin connects as: that user then owns
+-- the history table (the app reads and merges it) and the logging function.
+--
 -- The System Admin tags its own changes: its connection sets
 -- application_name = 'fusion_sysadmin', and each change runs inside a
 -- transaction that sets fusion.actor to the operator's username.
@@ -35,7 +38,12 @@ CREATE INDEX IF NOT EXISTS sysadmin_role_history_changed_idx
 CREATE OR REPLACE FUNCTION sysadmin_role_history_log(
     p_action text, p_user_id bigint, p_designation_id bigint, p_working_id bigint
 ) RETURNS void
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql
+-- Runs with the installer's rights, so a role change by any database user is
+-- logged instead of refused for lack of rights on the history table.
+SECURITY DEFINER
+SET search_path = public, pg_temp
+AS $$
 BEGIN
     -- Lookups that find nothing store NULL; logging must never block a role change.
     INSERT INTO sysadmin_role_history
@@ -54,14 +62,16 @@ BEGIN
         now(),
         NULLIF(current_setting('fusion.actor', true), ''),
         left(coalesce(current_setting('application_name', true), ''), 64),
-        left(current_user, 64),
+        left(session_user, 64),      -- the login; current_user is the definer here
         ''
     );
 END;
 $$;
 
 CREATE OR REPLACE FUNCTION sysadmin_role_history_fn() RETURNS trigger
-LANGUAGE plpgsql AS $$
+LANGUAGE plpgsql
+SET search_path = public, pg_temp
+AS $$
 BEGIN
     IF TG_OP = 'INSERT' THEN
         PERFORM sysadmin_role_history_log('assigned', NEW.user_id, NEW.designation_id, NEW.working_id);
@@ -92,7 +102,7 @@ INSERT INTO sysadmin_role_history
      actor, app, db_user, note)
 SELECT 'assigned', h.user_id, u.username, h.designation_id, d.name,
        h.working_id, w.username, h.held_at, now(),
-       NULL, 'initial load', left(current_user, 64), 'initial load'
+       NULL, 'initial load', left(session_user, 64), 'initial load'
 FROM globals_holdsdesignation h
 LEFT JOIN auth_user u ON u.id = h.user_id
 LEFT JOIN auth_user w ON w.id = h.working_id

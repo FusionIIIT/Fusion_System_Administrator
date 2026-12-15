@@ -229,7 +229,7 @@ def before_restore(restore_id):
 
 def _db_user(using="default"):
     with connections[using].cursor() as cursor:
-        cursor.execute("SELECT current_user")
+        cursor.execute("SELECT session_user")
         return cursor.fetchone()[0][:64]
 
 

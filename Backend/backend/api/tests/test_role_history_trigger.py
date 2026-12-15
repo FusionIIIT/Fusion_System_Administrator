@@ -52,7 +52,7 @@ class RoleHistoryTriggerTests(TestCase):
                          ("assigned", self.user.username, "HOD", self.user.username))
         self.assertIsNone(row.actor)
         with connection.cursor() as c:
-            c.execute("SELECT current_setting('application_name'), current_user")
+            c.execute("SELECT current_setting('application_name'), session_user")
             app, db_user = c.fetchone()
         self.assertEqual((row.app, row.db_user), (app, db_user))
 
@@ -124,3 +124,24 @@ class RoleHistoryTriggerTests(TestCase):
         self.factory.holds(self.user, "HOD")
         hod = GlobalsDesignation.objects.get(name="HOD")
         self.assertEqual(self.rows()[0].designation_id, hod.id)
+
+    def test_user_without_history_rights_can_still_change_roles(self):
+        """The trigger writes with its owner's rights, so a role change by any
+        database user is logged, never refused, and db_user is the login user."""
+        fresh_install()
+        hod = self.factory.designation("HOD")
+        with connection.cursor() as c:
+            c.execute("DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rh_limited') "
+                      "THEN CREATE ROLE rh_limited; END IF; END $$")
+            c.execute("GRANT INSERT, SELECT ON globals_holdsdesignation TO rh_limited")
+            c.execute("GRANT USAGE ON ALL SEQUENCES IN SCHEMA public TO rh_limited")
+            c.execute("SET ROLE rh_limited")
+            try:
+                c.execute("INSERT INTO globals_holdsdesignation (held_at, designation_id, user_id, working_id) "
+                          "VALUES (now(), %s, %s, %s)", [hod.id, self.user.id, self.user.id])
+            finally:
+                c.execute("RESET ROLE")
+            c.execute("SELECT session_user")
+            login = c.fetchone()[0]
+        [row] = self.rows()
+        self.assertEqual((row.action, row.designation, row.db_user), ("assigned", "HOD", login))
