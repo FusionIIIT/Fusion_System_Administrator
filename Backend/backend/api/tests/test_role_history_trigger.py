@@ -4,7 +4,7 @@ All data is synthetic. Each test starts from the real install script, not the
 table Django's test setup builds for the unmanaged model, so the schema under
 test is the one prod gets.
 """
-from django.db import connection, transaction
+from django.db import ProgrammingError, connection, transaction
 from django.test import TestCase, tag
 from django.utils import timezone
 
@@ -160,3 +160,62 @@ class RoleHistoryTriggerTests(TestCase):
             c.execute("ROLLBACK TO SAVEPOINT forge")
             c.execute("RESET ROLE")
         self.assertEqual(self.rows(), [])
+
+    def test_role_change_survives_a_failed_log(self):
+        """If logging fails (history table gone), the role change still happens."""
+        fresh_install()
+        with connection.cursor() as c:
+            c.execute("DROP TABLE sysadmin_role_history")
+        holds = self.factory.holds(self.user, "HOD")
+        self.assertTrue(GlobalsHoldsdesignation.objects.filter(pk=holds.pk).exists())
+
+    def test_long_actor_is_truncated_not_refused(self):
+        fresh_install()
+        with transaction.atomic():
+            with connection.cursor() as c:
+                c.execute("SELECT set_config('fusion.actor', %s, true)", ["x" * 300])
+            self.factory.holds(self.user, "HOD")
+        self.assertEqual(self.rows()[0].actor, "x" * 150)
+
+    def test_trigger_function_cannot_be_reused_to_forge_rows(self):
+        fresh_install()
+        with connection.cursor() as c:
+            c.execute("DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rh_limited') "
+                      "THEN CREATE ROLE rh_limited; END IF; END $$")
+            c.execute("GRANT CREATE ON SCHEMA public TO rh_limited")
+            c.execute("SAVEPOINT forge")
+            c.execute("SET ROLE rh_limited")
+            c.execute("CREATE TABLE rh_forge (user_id bigint, designation_id bigint, working_id bigint)")
+            try:
+                c.execute("CREATE TRIGGER rh_forge_trg AFTER INSERT ON rh_forge "
+                          "FOR EACH ROW EXECUTE PROCEDURE sysadmin_role_history_fn()")
+                c.execute("INSERT INTO rh_forge VALUES (1, 1, 1)")
+                c.execute("RESET ROLE")
+                c.execute("SELECT count(*) FROM sysadmin_role_history")   # before the rollback below
+                forged = c.fetchone()[0]
+            except ProgrammingError:                       # refused outright is also fine
+                forged = 0
+            c.execute("ROLLBACK TO SAVEPOINT forge")
+            c.execute("RESET ROLE")
+            c.execute("REVOKE CREATE ON SCHEMA public FROM rh_limited")
+        self.assertEqual(forged, 0)
+
+    def test_reinstall_keeps_the_existing_trigger(self):
+        """Re-running the install must not drop and recreate the trigger: DROP TRIGGER
+        locks the role table against reads until the install transaction ends."""
+        fresh_install()
+        with connection.cursor() as c:
+            c.execute("SELECT oid FROM pg_trigger WHERE tgname = 'sysadmin_role_history_trg'")
+            before = c.fetchone()[0]
+            install()
+            c.execute("SELECT oid FROM pg_trigger WHERE tgname = 'sysadmin_role_history_trg'")
+            after = c.fetchone()[0]
+        self.assertEqual(before, after)
+
+    def test_install_re_enables_a_disabled_trigger(self):
+        fresh_install()
+        with connection.cursor() as c:
+            c.execute("ALTER TABLE globals_holdsdesignation DISABLE TRIGGER sysadmin_role_history_trg")
+        install()
+        self.factory.holds(self.user, "HOD")
+        self.assertEqual(len(self.rows()), 1)

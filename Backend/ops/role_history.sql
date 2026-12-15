@@ -3,8 +3,9 @@
 -- Fusion's Django admin, psql ...), recorded by a trigger.
 --
 -- Safe to run more than once: the table and indexes are created only if
--- missing, the function is replaced, the trigger is recreated, and the
--- initial load runs only while the history table is empty.
+-- missing, the functions are replaced, the trigger is created only if
+-- missing (re-enabled if disabled), and the initial load runs only while the
+-- history table is empty.
 --
 -- Run it as the database user the System Admin connects as: that user then owns
 -- the history table (the app reads and merges it) and the logging function.
@@ -42,7 +43,8 @@ LANGUAGE plpgsql
 SET search_path = public, pg_temp
 AS $$
 BEGIN
-    -- Lookups that find nothing store NULL; logging must never block a role change.
+    -- Logging must never block a role change: lookups that find nothing store
+    -- NULL, and any other failure (history table missing, ...) is a warning.
     INSERT INTO sysadmin_role_history
         (action, user_id, username, designation_id, designation,
          working_id, working_username, changed_at, recorded_at,
@@ -57,11 +59,14 @@ BEGIN
         (SELECT username FROM auth_user WHERE id = p_working_id),
         now(),
         now(),
-        NULLIF(current_setting('fusion.actor', true), ''),
+        left(NULLIF(current_setting('fusion.actor', true), ''), 150),
         left(coalesce(current_setting('application_name', true), ''), 64),
         left(session_user, 64),      -- the login; current_user is the trigger's owner here
         ''
     );
+EXCEPTION WHEN OTHERS THEN
+    RAISE WARNING 'role history not logged (% of designation % for user %): %',
+        p_action, p_designation_id, p_user_id, SQLERRM;
 END;
 $$;
 
@@ -73,6 +78,10 @@ SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
 BEGIN
+    -- Only ever log the role table, even if someone attaches this function elsewhere.
+    IF TG_RELID <> 'globals_holdsdesignation'::regclass THEN
+        RETURN NULL;
+    END IF;
     IF TG_OP = 'INSERT' THEN
         PERFORM sysadmin_role_history_log('assigned', NEW.user_id, NEW.designation_id, NEW.working_id);
     ELSIF TG_OP = 'DELETE' THEN
@@ -87,14 +96,30 @@ BEGIN
 END;
 $$;
 
--- Only the trigger writes history. The helper is not callable by other users
--- (no forged rows); the trigger function cannot be called directly at all.
+-- Only the trigger writes history: no other user may call the helper, or attach
+-- the trigger function to a table of their own (CREATE TRIGGER needs EXECUTE;
+-- firing the trigger does not). Re-applied on every install, because
+-- pg_restore --no-privileges drops grants.
 REVOKE ALL ON FUNCTION sysadmin_role_history_log(text, bigint, bigint, bigint) FROM PUBLIC;
+REVOKE ALL ON FUNCTION sysadmin_role_history_fn() FROM PUBLIC;
 
-DROP TRIGGER IF EXISTS sysadmin_role_history_trg ON globals_holdsdesignation;
-CREATE TRIGGER sysadmin_role_history_trg
-    AFTER INSERT OR UPDATE OR DELETE ON globals_holdsdesignation
-    FOR EACH ROW EXECUTE PROCEDURE sysadmin_role_history_fn();  -- PROCEDURE: works on Postgres < 11 too
+-- Create the trigger only if it is missing. Dropping and recreating it would
+-- lock globals_holdsdesignation against reads until this transaction ends.
+DO $$
+BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_trigger
+                   WHERE tgname = 'sysadmin_role_history_trg'
+                     AND tgrelid = 'globals_holdsdesignation'::regclass) THEN
+        CREATE TRIGGER sysadmin_role_history_trg
+            AFTER INSERT OR UPDATE OR DELETE ON globals_holdsdesignation
+            FOR EACH ROW EXECUTE PROCEDURE sysadmin_role_history_fn();  -- PROCEDURE: works on Postgres < 11 too
+    ELSIF EXISTS (SELECT 1 FROM pg_trigger
+                  WHERE tgname = 'sysadmin_role_history_trg'
+                    AND tgrelid = 'globals_holdsdesignation'::regclass AND tgenabled = 'D') THEN
+        ALTER TABLE globals_holdsdesignation ENABLE TRIGGER sysadmin_role_history_trg;
+    END IF;
+END;
+$$;
 
 -- Initial load: everyone's current roles, once. held_at is when the row was
 -- last saved, so the page shows these as "on or before" that time.
