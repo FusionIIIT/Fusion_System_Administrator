@@ -15,6 +15,7 @@ import {
   FaClock,
   FaTrashAlt,
   FaUserClock,
+  FaHistory,
 } from "react-icons/fa";
 
 export const NAV_GROUPS = [
@@ -51,6 +52,7 @@ export const NAV_GROUPS = [
           { label: "Create Role", icon: FaUserShield, to: "/RoleManagement/CreateCustomRole" },
           { label: "Module Access by Role", icon: FaTasks, to: "/RoleManagement/ManageRoleAccess" },
           { label: "Assign User Roles", icon: FaEdit, to: "/RoleManagement/EditUserRole" },
+          { label: "Role History", icon: FaHistory, to: "/RoleManagement/RoleHistory" },
         ],
       },
     ],
