@@ -284,3 +284,48 @@ DEFAULT_AUTO_FIELD = "django.db.models.BigAutoField"
 IAM_ENFORCE_ROLE_POLICY = env.bool("IAM_ENFORCE_ROLE_POLICY", default=False)
 # "username:designation", comma separated. Configured so no name is in the code.
 IAM_ROLE_POLICY_EXCEPTIONS = env("IAM_ROLE_POLICY_EXCEPTIONS", default="")
+
+
+# ---------------------------------------------------------------------------
+# Logging and the logs dashboard (see DEPLOYMENT.md "Logs dashboard").
+#
+# One JSON object per line on stderr; systemd puts it in the journal, where
+# the log collector (manage.py run_log_collector) reads it. Values that could
+# hold a secret are masked by api/logs/masking.py before they are written.
+# ---------------------------------------------------------------------------
+LOGGING = {
+    "version": 1,
+    "disable_existing_loggers": False,
+    "formatters": {
+        "json": {"()": "api.logs.jsonlog.JsonFormatter", "app": "sysadmin"},
+    },
+    "handlers": {
+        "console": {"class": "logging.StreamHandler", "formatter": "json"},
+    },
+    "root": {"handlers": ["console"], "level": "WARNING"},
+    "loggers": {
+        "django.request": {"handlers": ["console"], "level": "ERROR", "propagate": False},
+        "api": {"handlers": ["console"], "level": "INFO", "propagate": False},
+        "iam": {"handlers": ["console"], "level": "INFO", "propagate": False},
+        "backend": {"handlers": ["console"], "level": "INFO", "propagate": False},
+    },
+}
+
+# Journal units the collector reads, and which app each belongs to.
+LOGS_JOURNAL_UNITS = env.dict(
+    "LOGS_JOURNAL_UNITS",
+    default={
+        "fusion-client-backend.service": "fusion",
+        "fusion-sysadmin.service": "sysadmin",
+        "fusion-backup-scheduler.service": "sysadmin",
+        "fusion-log-collector.service": "sysadmin",
+    },
+)
+# nginx's JSON access log (log_format fusion_json, Backend/ops/nginx/logs-dashboard.conf).
+LOGS_NGINX_JSON_PATH = env("LOGS_NGINX_JSON_PATH", default="/var/log/nginx/fusion_access.json.log")
+# The nightly ERP backup cron job (~/db_backup.sh) writes its runs here.
+LOGS_NIGHTLY_BACKUP_LOG = env("LOGS_NIGHTLY_BACKUP_LOG", default="/home/fusion/db_backups/backup.log")
+LOGS_RETENTION_DAYS = env.int("LOGS_RETENTION_DAYS", default=30)
+# The server's own addresses: Fusion's IAM bridge logs in from here, so they
+# are left out of per-IP login counts.
+LOGS_SERVER_IPS = env.list("LOGS_SERVER_IPS", default=["127.0.0.1", "172.27.16.216"])
