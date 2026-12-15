@@ -96,4 +96,9 @@ class SysadminBackupTests(TestCase):
     def test_disk_and_db_sizes(self):
         free, total = probes.disk()
         self.assertGreater(total, 0)
-        self.assertEqual(probes.db_sizes(), (None, None))  # SQLite in tests
+        from django.db import connection
+        sizes = probes.db_sizes()
+        if connection.vendor == "postgresql":
+            self.assertTrue(all(size > 0 for size in sizes))
+        else:
+            self.assertEqual(sizes, (None, None))

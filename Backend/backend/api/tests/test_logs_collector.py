@@ -114,7 +114,9 @@ class CollectorTests(TestCase):
 
     def test_command_once(self):
         from unittest import mock
+        # The per-round reconnect would close the test's own transaction on PostgreSQL.
         with mock.patch("api.logs.collector.build_sources", return_value=fixture_sources()), \
-                mock.patch("api.logs.collector.default_unit_runner", no_units):
+                mock.patch("api.logs.collector.default_unit_runner", no_units), \
+                mock.patch("api.management.commands.run_log_collector.close_old_connections"):
             call_command("run_log_collector", "--once", "--lock-file", "/tmp/.log-collector-test.lock")
         self.assertEqual(RequestLog.objects.count(), 3)
