@@ -20,6 +20,7 @@ from .erp import (
     GlobalsHoldsdesignation,
     GlobalsModuleaccess,
     Programme,
+    RoleHistory,
     Staff,
     Student,
 )
@@ -43,6 +44,7 @@ __all__ = [
     "HealthCheck",
     "Programme",
     "RestoreRecord",
+    "RoleHistory",
     "STATUS_CHOICES",
     "Staff",
     "Student",

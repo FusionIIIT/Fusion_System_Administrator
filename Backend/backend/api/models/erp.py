@@ -443,3 +443,27 @@ class PhdStudentBatchUpload(models.Model):
     class Meta:
         managed = False
         db_table = "programme_curriculum_phdstudentbatchupload"
+
+
+class RoleHistory(models.Model):
+    """sysadmin_role_history: every role given or taken away, written by the
+    sysadmin_role_history_trg trigger on globals_holdsdesignation (see
+    Backend/ops/role_history.sql). Read only from this app."""
+
+    action = models.CharField(max_length=10)
+    user_id = models.IntegerField(null=True)
+    username = models.CharField(max_length=150, null=True)
+    designation_id = models.IntegerField(null=True)
+    designation = models.CharField(max_length=50, null=True)
+    working_id = models.IntegerField(null=True)
+    working_username = models.CharField(max_length=150, null=True)
+    changed_at = models.DateTimeField()
+    recorded_at = models.DateTimeField()
+    actor = models.CharField(max_length=150, null=True)
+    app = models.CharField(max_length=64, default="")
+    db_user = models.CharField(max_length=64, default="")
+    note = models.CharField(max_length=255, default="")
+
+    class Meta:
+        managed = False
+        db_table = "sysadmin_role_history"

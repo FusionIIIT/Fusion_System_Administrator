@@ -1,0 +1,126 @@
+"""The role-history trigger on globals_holdsdesignation (Postgres only).
+
+All data is synthetic. Each test starts from the real install script, not the
+table Django's test setup builds for the unmanaged model, so the schema under
+test is the one prod gets.
+"""
+from django.db import connection, transaction
+from django.test import TestCase, tag
+from django.utils import timezone
+
+from iam.tests.erp_fixture import ErpFactory
+
+from ..models.erp import AuthUser, GlobalsDesignation, GlobalsHoldsdesignation, RoleHistory
+from ..services.role_history import install
+
+
+def fresh_install():
+    with connection.cursor() as c:
+        c.execute("DROP TABLE IF EXISTS sysadmin_role_history")
+    install()
+
+
+@tag("postgres")
+class RoleHistoryTriggerTests(TestCase):
+    databases = {"default", "system_db"}
+
+    def setUp(self):
+        self.factory = ErpFactory(seed=21)
+        self.user = self.factory.employee(kind="faculty", department="CSE")
+
+    def rows(self, **filters):
+        return list(RoleHistory.objects.filter(**filters).order_by("id"))
+
+    def test_initial_load_one_row_per_holder(self):
+        other = self.factory.employee(kind="staff", department="CSE")
+        self.factory.holds(self.user, "HOD")
+        self.factory.holds(other, "Registrar")
+        fresh_install()
+        loaded = self.rows(note="initial load")
+        self.assertEqual(sorted(r.username for r in loaded), sorted([self.user.username, other.username]))
+        for row in loaded:
+            held = GlobalsHoldsdesignation.objects.get(user_id=row.user_id).held_at
+            self.assertEqual(row.changed_at, held)
+            self.assertEqual(row.action, "assigned")
+            self.assertLess(abs((timezone.now() - row.recorded_at).total_seconds()), 60)
+
+    def test_insert_logs_assigned(self):
+        fresh_install()
+        self.factory.holds(self.user, "HOD")
+        [row] = self.rows()
+        self.assertEqual((row.action, row.username, row.designation, row.working_username),
+                         ("assigned", self.user.username, "HOD", self.user.username))
+        self.assertIsNone(row.actor)
+        with connection.cursor() as c:
+            c.execute("SELECT current_setting('application_name'), current_user")
+            app, db_user = c.fetchone()
+        self.assertEqual((row.app, row.db_user), (app, db_user))
+
+    def test_delete_logs_removed(self):
+        fresh_install()
+        holds = self.factory.holds(self.user, "HOD")
+        holds.delete()
+        self.assertEqual([r.action for r in self.rows()], ["assigned", "removed"])
+        self.assertEqual(self.rows()[1].designation, "HOD")
+
+    def test_designation_change_logs_removed_then_assigned(self):
+        fresh_install()
+        holds = self.factory.holds(self.user, "HOD")
+        dean = self.factory.designation("Dean")
+        GlobalsHoldsdesignation.objects.filter(pk=holds.pk).update(designation=dean)
+        self.assertEqual([(r.action, r.designation) for r in self.rows()],
+                         [("assigned", "HOD"), ("removed", "HOD"), ("assigned", "Dean")])
+
+    def test_held_at_only_update_logs_nothing(self):
+        fresh_install()
+        holds = self.factory.holds(self.user, "HOD")
+        GlobalsHoldsdesignation.objects.filter(pk=holds.pk).update(held_at=timezone.now())
+        holds.save()
+        self.assertEqual(len(self.rows()), 1)
+
+    def test_user_delete_logs_removal_with_username(self):
+        fresh_install()
+        self.factory.holds(self.user, "HOD")
+        username = self.user.username
+        GlobalsHoldsdesignation.objects.filter(user_id=self.user.id).delete()
+        AuthUser.objects.filter(pk=self.user.pk).delete()
+        removed = self.rows(action="removed")
+        self.assertEqual([(r.username, r.designation) for r in removed], [(username, "HOD")])
+
+    def test_missing_user_or_designation_still_logs(self):
+        fresh_install()
+        holds = self.factory.holds(self.user, "HOD")
+        with connection.cursor() as c:
+            # A row whose user and designation no longer resolve (FKs off for the test).
+            c.execute("SET session_replication_role = replica")
+            c.execute("UPDATE globals_holdsdesignation SET user_id = 999999, designation_id = 999999 "
+                      "WHERE id = %s", [holds.pk])
+            c.execute("SET session_replication_role = origin")
+            c.execute("DELETE FROM globals_holdsdesignation WHERE id = %s", [holds.pk])
+        last = self.rows()[-1]
+        self.assertEqual((last.action, last.user_id, last.username, last.designation),
+                         ("removed", 999999, None, None))
+
+    def test_install_is_idempotent(self):
+        self.factory.holds(self.user, "HOD")
+        fresh_install()
+        install()
+        install()
+        self.assertEqual(len(self.rows(note="initial load")), 1)
+        other = self.factory.employee(kind="staff", department="CSE")
+        self.factory.holds(other, "Registrar")
+        self.assertEqual(len(self.rows(username=other.username)), 1)
+
+    def test_actor_setting_is_recorded(self):
+        fresh_install()
+        with transaction.atomic():
+            with connection.cursor() as c:
+                c.execute("SELECT set_config('fusion.actor', 'op1', true)")
+            self.factory.holds(self.user, "HOD")
+        self.assertEqual(self.rows()[0].actor, "op1")
+
+    def test_designation_is_looked_up_by_name(self):
+        fresh_install()
+        self.factory.holds(self.user, "HOD")
+        hod = GlobalsDesignation.objects.get(name="HOD")
+        self.assertEqual(self.rows()[0].designation_id, hod.id)
