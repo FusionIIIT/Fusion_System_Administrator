@@ -2,6 +2,7 @@ from .archive import ArchiveLog
 from .backups import BackupRecord, BackupSchedule, HealthCheck, RestoreRecord
 from .faculty_status import STATUS_CHOICES, FacultyStatusChange
 from .role_history_buffer import RoleHistoryRestoreBuffer
+from .logs import CollectorState, HealthSnapshot, LogEvent, LogIssue, RequestLog
 from .batches import (
     BatchConfiguration,
     StudentBatchUpload,
@@ -33,6 +34,7 @@ __all__ = [
     "BatchConfiguration",
     "BackupRecord",
     "BackupSchedule",
+    "CollectorState",
     "Curriculum",
     "Discipline",
     "FacultyStatusChange",
@@ -42,8 +44,12 @@ __all__ = [
     "GlobalsFaculty",
     "GlobalsHoldsdesignation",
     "GlobalsModuleaccess",
+    "LogEvent",
+    "LogIssue",
     "HealthCheck",
+    "HealthSnapshot",
     "Programme",
+    "RequestLog",
     "RestoreRecord",
     "RoleHistory",
     "RoleHistoryRestoreBuffer",
