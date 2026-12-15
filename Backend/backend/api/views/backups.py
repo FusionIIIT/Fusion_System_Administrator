@@ -313,6 +313,7 @@ def _run_restore(dump_path, restore_record_id, encrypted=False, operator=""):
         restore_source = temp_source
 
     hook_errors = []
+    after_done = False
     try:
         role_history.before_restore(restore_record_id)
     except Exception as exc:
@@ -362,6 +363,12 @@ def _run_restore(dump_path, restore_record_id, encrypted=False, operator=""):
         else:
             record.status = "success"
             record.error_message = ""
+        # Merge role history back before the record says the restore is done,
+        # so the page keeps polling and shows any problem with it.
+        hook_errors.extend(_after_restore_hook(restore_record_id, operator))
+        after_done = True
+        if hook_errors:
+            record.error_message = _with_role_history_notes(record.error_message, hook_errors)
         record.save()
     except subprocess.TimeoutExpired:
         elapsed_ms = int((time.time() - start) * 1000)
@@ -393,13 +400,25 @@ def _run_restore(dump_path, restore_record_id, encrypted=False, operator=""):
             except OSError:
                 pass
 
+    if not after_done:                      # timeout or error paths above
+        hook_errors.extend(_after_restore_hook(restore_record_id, operator))
+        if hook_errors:
+            _note_restore_problems(restore_record_id, hook_errors)
+
+
+def _after_restore_hook(restore_record_id, operator):
+    """Merge role history back after pg_restore; returns problems instead of raising."""
     try:
         role_history.after_restore(restore_record_id, operator, _restore_label(restore_record_id))
+        return []
     except Exception as exc:
         logger.exception("Role history: could not merge history after restore %s", restore_record_id)
-        hook_errors.append(f"after restore: {exc}")
-    if hook_errors:
-        _note_restore_problems(restore_record_id, hook_errors)
+        return [f"after restore: {exc}"]
+
+
+def _with_role_history_notes(message, problems):
+    notes = "\n".join(f"Role history: {p}" for p in problems)
+    return (f"{message}\n{notes}" if message else notes)[:2000]
 
 
 def _restore_label(restore_record_id):
@@ -414,8 +433,7 @@ def _note_restore_problems(restore_record_id, problems):
     """Append role-history problems to the restore record without changing its status."""
     try:
         record = RestoreRecord.objects.get(id=restore_record_id)
-        notes = "\n".join(f"Role history: {p}" for p in problems)
-        record.error_message = (f"{record.error_message}\n{notes}" if record.error_message else notes)[:2000]
+        record.error_message = _with_role_history_notes(record.error_message, problems)
         record.save(update_fields=["error_message"])
     except Exception:
         logger.exception("Could not record role-history problems on restore %s", restore_record_id)

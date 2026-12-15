@@ -2,7 +2,9 @@ import datetime
 import logging
 
 from django.http import JsonResponse
-from rest_framework.decorators import api_view
+from rest_framework.decorators import api_view, permission_classes
+
+from ..permissions import Privileged
 
 from ..services import role_history as service
 
@@ -23,6 +25,7 @@ def _date(value, label):
 
 
 @api_view(["GET"])
+@permission_classes(Privileged)   # staff only, like the other role pages
 def list_role_history(request):
     params = request.GET
     state = params.get("state", "all") or "all"

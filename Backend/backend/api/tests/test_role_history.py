@@ -144,7 +144,7 @@ class RoleHistoryApiTests(APITestCase):
     databases = {"default", "system_db"}
 
     def setUp(self):
-        self.client.force_authenticate(User.objects.create_user(username="viewer", password="x"))
+        self.client.force_authenticate(User.objects.create_user(username="viewer", password="x", is_staff=True))
 
     def test_api_returns_periods_and_rejects_bad_date(self):
         event("assigned", "u1", "HOD", at(0))
@@ -160,3 +160,15 @@ class RoleHistoryApiTests(APITestCase):
     def test_anonymous_cannot_read(self):
         self.client.force_authenticate(None)
         self.assertIn(self.client.get(reverse("role-history-list")).status_code, (401, 403))
+
+    def test_non_staff_operator_is_refused(self):
+        self.client.force_authenticate(User.objects.create_user(username="plain", password="x"))
+        self.assertEqual(self.client.get(reverse("role-history-list")).status_code, 403)
+
+    def test_before_install_the_page_says_tracking_is_not_active(self):
+        from django.db import connection
+        with connection.cursor() as c:
+            c.execute("DROP TABLE sysadmin_role_history")
+        response = self.client.get(reverse("role-history-list"))
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual((response.json()["count"], response.json()["tracking_active"]), (0, False))

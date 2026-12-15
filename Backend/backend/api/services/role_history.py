@@ -6,6 +6,7 @@ that script, tags the System Admin's own changes with the operator, and turns
 the events into periods for the Role History page.
 """
 import datetime
+import logging
 from contextlib import contextmanager
 
 from django.conf import settings
@@ -14,6 +15,8 @@ from django.utils import timezone
 
 from ..models.erp import AuthUser, GlobalsDesignation, GlobalsHoldsdesignation, RoleHistory
 from ..models.role_history_buffer import RoleHistoryRestoreBuffer
+
+logger = logging.getLogger(__name__)
 
 INSTALL_SQL = settings.BASE_DIR / "ops" / "role_history.sql"
 
@@ -143,6 +146,10 @@ def _day_bounds(date_from, date_to):
 
 
 def periods(person="", role="", state="all", date_from=None, date_to=None, include_students=False):
+    if not _history_table_exists():
+        # Code deployed, install not run yet: say so instead of failing.
+        return {"success": True, "results": [], "count": 0, "roles": [],
+                "tracking_started": None, "tracking_active": False}
     events = list(_ordered_events())
     pairs = _pair(events)
     user_ids = {row.user_id for pair in pairs for row in pair if row is not None and row.user_id is not None}
@@ -271,19 +278,46 @@ def reconcile(actor, note, app=RESTORE_APP):
     return removed, len(rows) - removed
 
 
-def after_restore(restore_id, operator, label):
-    """Reinstall tracking, merge the saved history back, then reconcile with the restored roles."""
-    saved = RoleHistoryRestoreBuffer.objects.filter(restore_id=restore_id)
+def _restore_saved_history(actor, note, app):
+    """Reinstall tracking, merge every saved copy back, then reconcile with the roles held now.
+
+    Saved rows from any earlier restore whose merge never ran are merged too
+    (duplicates are skipped), and they are deleted only after the merge commits.
+    """
+    try:
+        has_saved = RoleHistoryRestoreBuffer.objects.exists()
+    except Exception:
+        # Tracking must come back even if system_db cannot be read.
+        logger.exception("Role history: could not read the saved history")
+        has_saved = False
     with transaction.atomic(using="default"):
-        if saved.exists():
+        if has_saved:
             # The saved history is about to go back in: no fresh initial load.
             with connections["default"].cursor() as cursor:
                 cursor.execute("SELECT set_config('fusion.skip_initial_load', 'on', true)")
         install()
-    present = {_merge_key(row) for row in RoleHistory.objects.all().iterator()}
-    missing = [RoleHistory(**{f: getattr(row, f) for f in HISTORY_FIELDS})
-               for row in saved.order_by("changed_at", "id").iterator() if _merge_key(row) not in present]
-    RoleHistory.objects.bulk_create(missing, batch_size=1000)
-    removed, assigned = reconcile(actor=operator, app=RESTORE_APP, note=f"restore {label}")
-    saved.delete()
+
+    saved = list(RoleHistoryRestoreBuffer.objects.order_by("changed_at", "id"))
+    with transaction.atomic(using="default"):
+        present = {_merge_key(row) for row in RoleHistory.objects.all().iterator()}
+        missing = []
+        for row in saved:
+            key = _merge_key(row)
+            if key not in present:              # also skips copies saved by two restores
+                present.add(key)
+                missing.append(RoleHistory(**{f: getattr(row, f) for f in HISTORY_FIELDS}))
+        RoleHistory.objects.bulk_create(missing, batch_size=1000)
+        removed, assigned = reconcile(actor=actor, app=app, note=note)
+    if saved:
+        RoleHistoryRestoreBuffer.objects.filter(id__lte=max(row.id for row in saved)).delete()
     return {"merged": len(missing), "reconciled_removed": removed, "reconciled_assigned": assigned}
+
+
+def after_restore(restore_id, operator, label):
+    """Called by the Backup page after pg_restore, whatever its outcome."""
+    return _restore_saved_history(actor=operator, note=f"restore {label}", app=RESTORE_APP)
+
+
+def repair():
+    """Reinstall tracking and bring history in line (management command role_history_repair)."""
+    return _restore_saved_history(actor="command: role_history_repair", note="repair", app=RESTORE_APP)

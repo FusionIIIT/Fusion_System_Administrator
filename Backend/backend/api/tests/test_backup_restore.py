@@ -201,6 +201,26 @@ class BackupRestoreTests(ConsoleAPITestCase):
         self.assertIn("Role history: after restore: boom", restore.error_message)
         self.assertEqual(after.call_args[0][1], "operator")
 
+    def test_restore_is_not_marked_done_before_role_history_is_merged(self):
+        backup_record = BackupRecord.objects.create(
+            db_name=sorted(RESTORABLE_DB_NAMES)[0],
+            status='success',
+            file_path=os.path.join(self.test_backup_dir, f"{uuid.uuid4()}.dump")
+        )
+        with open(backup_record.file_path, 'w') as f:
+            f.write("dummy dump content")
+        seen = []
+
+        def after(restore_id, operator, label):
+            seen.append(RestoreRecord.objects.get(id=restore_id).status)
+            return {}
+
+        with patch('api.views.backups.role_history.before_restore', return_value=0), \
+                patch('api.views.backups.role_history.after_restore', side_effect=after):
+            self.client.post(reverse('restore-backup', args=[backup_record.id]))
+        self.assertEqual(seen, ['in_progress'])
+        self.assertEqual(RestoreRecord.objects.get().status, 'success')
+
     def test_restore_backup_not_found(self):
         url = reverse('restore-backup', args=[uuid.uuid4()])
         response = self.client.post(url)

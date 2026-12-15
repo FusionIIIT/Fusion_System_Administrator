@@ -3,6 +3,7 @@ simulated the way pg_restore --clean behaves: tables are rebuilt or replaced
 without any row triggers firing. All data is synthetic."""
 import uuid
 from io import StringIO
+from unittest.mock import patch
 
 from django.core.management import call_command
 from django.db import connection
@@ -100,3 +101,31 @@ class RoleHistoryRestoreTests(TestCase):
         self.assertEqual(self.events(self.b), [("assigned", "database restore", "command: role_history_repair")])
         self.assertEqual(RoleHistory.objects.get(user_id=self.b.id).note, "repair")
         self.assertIn("1 assigned", out.getvalue())
+
+    def test_saved_history_left_by_a_failed_restore_is_merged_by_the_next(self):
+        self.factory.holds(self.a, "HOD")
+        svc.before_restore(uuid.uuid4())            # its after_restore never ran
+        sql("TRUNCATE sysadmin_role_history")        # history lost by the failed restore
+        rid = uuid.uuid4()
+        svc.before_restore(rid)                      # copies the (now empty) history
+        svc.after_restore(rid, "op", "retry")
+        self.assertEqual([e[0] for e in self.events(self.a)], ["assigned"])
+        self.assertEqual(RoleHistory.objects.filter(note="initial load").count(), 0)
+        self.assertFalse(RoleHistoryRestoreBuffer.objects.exists())
+
+    def test_repair_merges_saved_history_without_a_fresh_initial_load(self):
+        self.factory.holds(self.a, "HOD")
+        svc.before_restore(uuid.uuid4())
+        sql("TRUNCATE sysadmin_role_history")
+        call_command("role_history_repair", stdout=StringIO())
+        self.assertEqual([e[0] for e in self.events(self.a)], ["assigned"])
+        self.assertEqual(RoleHistory.objects.filter(note="initial load").count(), 0)
+        self.assertFalse(RoleHistoryRestoreBuffer.objects.exists())
+
+    def test_tracking_is_reinstalled_even_if_saved_history_is_unreachable(self):
+        sql("DROP TRIGGER sysadmin_role_history_trg ON globals_holdsdesignation")
+        with patch.object(RoleHistoryRestoreBuffer.objects, "exists", side_effect=RuntimeError("system_db down")), \
+                patch.object(RoleHistoryRestoreBuffer.objects, "order_by", side_effect=RuntimeError("system_db down")):
+            with self.assertRaises(RuntimeError):
+                svc.after_restore(uuid.uuid4(), "op", "b")
+        self.assertTrue(svc.tracking_active())
