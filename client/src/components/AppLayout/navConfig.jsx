@@ -49,8 +49,8 @@ export const NAV_GROUPS = [
         icon: FaClone,
         links: [
           { label: "Create Role", icon: FaUserShield, to: "/RoleManagement/CreateCustomRole" },
-          { label: "Manage Role Access", icon: FaTasks, to: "/RoleManagement/ManageRoleAccess" },
-          { label: "Edit Role", icon: FaEdit, to: "/RoleManagement/EditUserRole" },
+          { label: "Module Access by Role", icon: FaTasks, to: "/RoleManagement/ManageRoleAccess" },
+          { label: "Assign User Roles", icon: FaEdit, to: "/RoleManagement/EditUserRole" },
         ],
       },
     ],

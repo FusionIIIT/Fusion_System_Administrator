@@ -28,12 +28,12 @@ const mockdata = [
     },
     {
         title: 'Manage Roles',
-        description: 'Create a Custom Role, Manage Role Access & Edit Role Access.',
+        description: 'Create roles, set module access by role, and assign roles to users.',
         icon: FaStar,
         menuItems: [
             { label: 'Create Role', icon: FaUserShield, color: 'green', route: '/RoleManagement/CreateCustomRole' },
-            { label: 'Manage Role Access', icon: FaTasks, color: 'orange', route: '/RoleManagement/ManageRoleAccess' },
-            { label: 'Edit Role Access', icon: FaEdit, color: 'blue', route: '/RoleManagement/EditUserRole' },
+            { label: 'Module Access by Role', icon: FaTasks, color: 'orange', route: '/RoleManagement/ManageRoleAccess' },
+            { label: 'Assign User Roles', icon: FaEdit, color: 'blue', route: '/RoleManagement/EditUserRole' },
         ],
     },
     {

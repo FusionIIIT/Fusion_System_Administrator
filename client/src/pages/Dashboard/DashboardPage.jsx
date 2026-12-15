@@ -7,7 +7,7 @@ const CARDS = [
   { label: "User Directory", desc: "Search students, faculty and staff.", icon: FaBook, to: "/UserDirectory", color: "blue" },
   { label: "Upcoming Batches", desc: "Admit and manage UG, PG and PhD batches.", icon: FaLayerGroup, to: "/UpcomingBatches", color: "indigo" },
   { label: "User Management", desc: "Add faculty and staff, reset passwords.", icon: FaUserAlt, to: "/UserManagement/CreateFaculty", color: "teal" },
-  { label: "Role Management", desc: "Create roles and manage module access.", icon: FaClone, to: "/RoleManagement/ManageRoleAccess", color: "grape" },
+  { label: "Role Management", desc: "Create roles, set module access and assign user roles.", icon: FaClone, to: "/RoleManagement/ManageRoleAccess", color: "grape" },
   { label: "Archive Management", desc: "Archive students and faculty records.", icon: FaArchive, to: "/archive/students", color: "orange" },
   { label: "Backup Management", desc: "Backups, restores and schedules.", icon: FaHdd, to: "/backups", color: "red" },
 ];

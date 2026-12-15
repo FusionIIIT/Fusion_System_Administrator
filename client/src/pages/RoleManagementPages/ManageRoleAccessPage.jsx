@@ -119,8 +119,8 @@ const ManageRoleAccessPage = () => {
   return (
     <Container size="xl">
       <PageHeader
-        title="Manage Role Access"
-        subtitle="Control which modules each role can access across the system."
+        title="Module Access by Role"
+        subtitle="Choose which Fusion modules each role can open."
       />
 
       {/* Role selection */}
