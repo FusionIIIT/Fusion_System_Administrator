@@ -1,0 +1,18 @@
+[Unit]
+Description=Collect Fusion and System Admin logs for the Logs page
+After=network.target postgresql.service
+
+[Service]
+User=fusion
+Group=www-data
+# Read the journal and nginx's logs without sudo.
+SupplementaryGroups=systemd-journal adm
+WorkingDirectory=/home/fusion/Fusion_System_Administrator/Backend/backend
+Environment="PATH=/home/fusion/Fusion_System_Administrator/venv/bin:/usr/local/bin:/usr/bin:/bin"
+ExecStart=/home/fusion/Fusion_System_Administrator/venv/bin/python manage.py run_log_collector
+# One copy only: the command holds Backend/backups/.log-collector.lock.
+Restart=always
+RestartSec=10
+
+[Install]
+WantedBy=multi-user.target
