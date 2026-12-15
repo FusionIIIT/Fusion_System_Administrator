@@ -9,6 +9,8 @@ import "@mantine/core/styles.css";
 // The calendar of every DateInput (date of birth and the like) is styled by
 // this sheet; without it the picker opens as bare text. Must follow core.
 import "@mantine/dates/styles.css";
+// Charts on the Logs page (bars, sparklines, donut).
+import "@mantine/charts/styles.css";
 
 import { theme } from "./theme.js";
 import { AuthProvider } from "./context/AuthContext.jsx";
@@ -29,6 +31,7 @@ import CreateCustomRolePage from "./pages/RoleManagementPages/CreateCustomRolePa
 import EditUserRolePage from "./pages/RoleManagementPages/EditUserRolePage.jsx";
 import ManageRoleAccessPage from "./pages/RoleManagementPages/ManageRoleAccessPage.jsx";
 import RoleHistoryPage from "./pages/RoleManagementPages/RoleHistoryPage.jsx";
+import LogsPage from "./pages/LogsPage/LogsPage.jsx";
 
 import UserDirectory from "./pages/UserDirectory/UserDirectory.jsx";
 import UpcomingBatchesPage from "./pages/UpcomingBatches/UpcomingBatchesPage.jsx";
@@ -56,6 +59,7 @@ function Layout() {
         <Route path="/RoleManagement/EditUserRole" element={<EditUserRolePage />} />
         <Route path="/RoleManagement/ManageRoleAccess" element={<ManageRoleAccessPage />} />
         <Route path="/RoleManagement/RoleHistory" element={<RoleHistoryPage />} />
+        <Route path="/logs" element={<LogsPage />} />
         <Route path="/archive/students" element={<ArchiveStudentsPage />} />
         <Route path="/archive/faculty" element={<ArchiveFacultyPage />} />
         <Route path="/backups" element={<BackupPage />} />

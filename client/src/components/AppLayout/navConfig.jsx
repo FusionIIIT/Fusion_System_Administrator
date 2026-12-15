@@ -16,6 +16,7 @@ import {
   FaTrashAlt,
   FaUserClock,
   FaHistory,
+  FaStream,
 } from "react-icons/fa";
 
 export const NAV_GROUPS = [
@@ -60,6 +61,7 @@ export const NAV_GROUPS = [
   {
     section: "System",
     items: [
+      { label: "Logs", icon: FaStream, to: "/logs" },
       {
         label: "Archive Management",
         icon: FaArchive,
