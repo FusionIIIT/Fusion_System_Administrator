@@ -1,5 +1,6 @@
 from .archive import ArchiveLog
 from .backups import BackupRecord, BackupSchedule, HealthCheck, RestoreRecord
+from .faculty_status import STATUS_CHOICES, FacultyStatusChange
 from .batches import (
     BatchConfiguration,
     StudentBatchUpload,
@@ -32,6 +33,7 @@ __all__ = [
     "BackupSchedule",
     "Curriculum",
     "Discipline",
+    "FacultyStatusChange",
     "GlobalsDepartmentinfo",
     "GlobalsDesignation",
     "GlobalsExtrainfo",
@@ -41,6 +43,7 @@ __all__ = [
     "HealthCheck",
     "Programme",
     "RestoreRecord",
+    "STATUS_CHOICES",
     "Staff",
     "Student",
     "StudentBatchUpload",
