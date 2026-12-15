@@ -14,6 +14,7 @@ import {
   FaHdd,
   FaClock,
   FaTrashAlt,
+  FaUserClock,
 } from "react-icons/fa";
 
 export const NAV_GROUPS = [
@@ -37,6 +38,7 @@ export const NAV_GROUPS = [
         icon: FaUserAlt,
         links: [
           { label: "Add Faculty", icon: FaChalkboardTeacher, to: "/UserManagement/CreateFaculty" },
+          { label: "Faculty Status", icon: FaUserClock, to: "/UserManagement/FacultyStatus" },
           { label: "Add Staff", icon: FaUsersCog, to: "/UserManagement/CreateStaff" },
           { label: "Reset Password", icon: FaKey, to: "/UserManagement/ResetUserPassword" },
           { label: "Delete User", icon: FaTrashAlt, to: "/UserManagement/DeleteUser" },

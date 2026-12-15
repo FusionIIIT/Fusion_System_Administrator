@@ -23,6 +23,7 @@ import DeleteUserPage from "./pages/UserManagementPages/DeleteUserPage.jsx";
 import ResetUserPasswordPage from "./pages/UserManagementPages/ResetUserPasswordPage.jsx";
 import FacultyCreationPage from "./pages/UserManagementPages/FacultyCreationPage.jsx";
 import StaffCreationPage from "./pages/UserManagementPages/StaffCreationPage.jsx";
+import FacultyStatusPage from "./pages/UserManagementPages/FacultyStatusPage.jsx";
 
 import CreateCustomRolePage from "./pages/RoleManagementPages/CreateCustomRolePage.jsx";
 import EditUserRolePage from "./pages/RoleManagementPages/EditUserRolePage.jsx";
@@ -47,6 +48,7 @@ function Layout() {
         <Route path="/allocations/delete" element={<DeleteAllocationPage />} />
         <Route path="/UserManagement/CreateFaculty" element={<FacultyCreationPage />} />
         <Route path="/UserManagement/CreateStaff" element={<StaffCreationPage />} />
+        <Route path="/UserManagement/FacultyStatus" element={<FacultyStatusPage />} />
         <Route path="/UserManagement/DeleteUser" element={<DeleteUserPage />} />
         <Route path="/UserManagement/ResetUserPassword" element={<ResetUserPasswordPage />} />
         <Route path="/RoleManagement/CreateCustomRole" element={<CreateCustomRolePage />} />
