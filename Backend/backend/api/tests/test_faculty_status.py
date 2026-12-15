@@ -1,6 +1,9 @@
 """Faculty service status is a record kept in system_db; it never touches the
 ERP account. All data is synthetic."""
+from django.contrib.auth.models import User
 from django.test import TestCase
+from django.urls import reverse
+from rest_framework.test import APITestCase
 
 from iam.tests.erp_fixture import ErpFactory
 
@@ -125,3 +128,48 @@ class FacultyStatusTests(TestCase):
         name = f"{self.prof.first_name} {self.prof.last_name}"
         self.assertEqual(result["message"], f"{name} marked On Lien from 01-07-2026.")
         self.assertEqual(result["row"]["status"], "ON_LIEN")
+
+
+class FacultyStatusApiTests(APITestCase):
+    databases = {"default", "system_db"}
+
+    def setUp(self):
+        self.prof = make_faculty(ErpFactory(seed=6))
+
+    def login(self, staff):
+        operator = User.objects.create_user(username="operator", password="x", is_staff=staff)
+        self.client.force_authenticate(user=operator)
+
+    def post_set(self, **overrides):
+        body = {"username": self.prof.username, "status": "ON_LIEN", "other_text": "",
+                "effective_from": "2026-07-01", "remarks": "Order 12/2026"}
+        body.update(overrides)
+        return self.client.post(reverse("faculty-status-set"), body, format="json")
+
+    def test_staff_can_set_and_read(self):
+        self.login(staff=True)
+        self.assertEqual(self.post_set().status_code, 200)
+        rows = self.client.get(reverse("faculty-status-list")).json()["results"]
+        self.assertEqual([(r["username"], r["status"]) for r in rows], [(self.prof.username, "ON_LIEN")])
+        response = self.client.get(reverse("faculty-status-history"), {"username": self.prof.username})
+        history = response.json()["results"]
+        self.assertEqual((len(history), history[0]["changed_by"]), (1, "operator"))
+
+    def test_non_staff_cannot_set(self):
+        self.login(staff=False)
+        self.assertEqual(self.post_set().status_code, 403)
+        self.assertEqual(FacultyStatusChange.objects.count(), 0)
+        self.assertEqual(self.client.get(reverse("faculty-status-list")).status_code, 200)
+
+    def test_anonymous_cannot_read(self):
+        self.assertIn(self.client.get(reverse("faculty-status-list")).status_code, (401, 403))
+
+    def test_validation_error_is_400_json(self):
+        self.login(staff=True)
+        response = self.post_set(status="OTHER", other_text=" ")
+        self.assertEqual(response.status_code, 400)
+        self.assertIs(response.json()["success"], False)
+
+    def test_history_requires_username(self):
+        self.login(staff=True)
+        self.assertEqual(self.client.get(reverse("faculty-status-history")).status_code, 400)
