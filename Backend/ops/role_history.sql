@@ -39,9 +39,6 @@ CREATE OR REPLACE FUNCTION sysadmin_role_history_log(
     p_action text, p_user_id bigint, p_designation_id bigint, p_working_id bigint
 ) RETURNS void
 LANGUAGE plpgsql
--- Runs with the installer's rights, so a role change by any database user is
--- logged instead of refused for lack of rights on the history table.
-SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
 BEGIN
@@ -62,7 +59,7 @@ BEGIN
         now(),
         NULLIF(current_setting('fusion.actor', true), ''),
         left(coalesce(current_setting('application_name', true), ''), 64),
-        left(session_user, 64),      -- the login; current_user is the definer here
+        left(session_user, 64),      -- the login; current_user is the trigger's owner here
         ''
     );
 END;
@@ -70,6 +67,9 @@ $$;
 
 CREATE OR REPLACE FUNCTION sysadmin_role_history_fn() RETURNS trigger
 LANGUAGE plpgsql
+-- Runs with the installer's rights, so a role change by any database user is
+-- logged instead of refused for lack of rights on the history table.
+SECURITY DEFINER
 SET search_path = public, pg_temp
 AS $$
 BEGIN
@@ -86,6 +86,10 @@ BEGIN
     RETURN NULL;
 END;
 $$;
+
+-- Only the trigger writes history. The helper is not callable by other users
+-- (no forged rows); the trigger function cannot be called directly at all.
+REVOKE ALL ON FUNCTION sysadmin_role_history_log(text, bigint, bigint, bigint) FROM PUBLIC;
 
 DROP TRIGGER IF EXISTS sysadmin_role_history_trg ON globals_holdsdesignation;
 CREATE TRIGGER sysadmin_role_history_trg

@@ -145,3 +145,18 @@ class RoleHistoryTriggerTests(TestCase):
             login = c.fetchone()[0]
         [row] = self.rows()
         self.assertEqual((row.action, row.designation, row.db_user), ("assigned", "HOD", login))
+
+    def test_logging_helper_cannot_be_called_directly(self):
+        """Only the trigger may write history; a database user calling the helper
+        itself (to forge a row) is refused."""
+        fresh_install()
+        with connection.cursor() as c:
+            c.execute("DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'rh_limited') "
+                      "THEN CREATE ROLE rh_limited; END IF; END $$")
+            c.execute("SAVEPOINT forge")
+            c.execute("SET ROLE rh_limited")
+            with self.assertRaisesRegex(Exception, "permission denied"):
+                c.execute("SELECT sysadmin_role_history_log('assigned', 1, 1, 1)")
+            c.execute("ROLLBACK TO SAVEPOINT forge")
+            c.execute("RESET ROLE")
+        self.assertEqual(self.rows(), [])
