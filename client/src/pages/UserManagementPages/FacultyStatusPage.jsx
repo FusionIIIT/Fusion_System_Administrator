@@ -18,6 +18,7 @@ import {
 } from "@mantine/core";
 import { DateInput } from "@mantine/dates";
 import dayjs from "dayjs";
+import customParseFormat from "dayjs/plugin/customParseFormat";
 import { FaSearch } from "react-icons/fa";
 import { notifications } from "@mantine/notifications";
 import { Select } from "../../components/HoverSelect/HoverSelect";
@@ -25,12 +26,21 @@ import PageHeader from "../../components/PageHeader/PageHeader";
 import { fetchFacultyStatusHistory, fetchFacultyStatusList, setFacultyStatus } from "../../api/FacultyStatus";
 import { toApiDate } from "./accountCreation";
 
+dayjs.extend(customParseFormat);
+
 const PAGE_SIZE = 20;
+const DATE_FORMAT = "DD-MM-YYYY";
 const OTHER = "OTHER";
 const OTHER_MAX = 100;
 const REMARKS_MAX = 255;
 
-const showDate = (iso) => (iso ? dayjs(iso).format("DD-MM-YYYY") : "—");
+const showDate = (iso) => (iso ? dayjs(iso).format(DATE_FORMAT) : "—");
+// A typed date is day-first. Without a strict parser dayjs falls back to
+// new Date(), which reads 05-07-2026 as 7 May.
+const parseTypedDate = (value) => {
+  const parsed = dayjs(value.trim(), DATE_FORMAT, true);
+  return parsed.isValid() ? parsed.toDate() : null;
+};
 const showDateTime = (iso) => (iso ? dayjs(iso).format("DD-MM-YYYY HH:mm") : "—");
 const errorMessage = (error, fallback) => error.response?.data?.message || fallback;
 
@@ -118,7 +128,8 @@ const StatusForm = ({ faculty, options, onSaved, onClose }) => {
       <DateInput
         label="With effect from"
         placeholder="Pick a date"
-        valueFormat="DD-MM-YYYY"
+        valueFormat={DATE_FORMAT}
+        dateParser={parseTypedDate}
         value={form.effective_from}
         onChange={(v) => set("effective_from", v)}
         required
@@ -225,7 +236,10 @@ const FacultyStatusPage = () => {
   }, [search, department, status]);
 
   const pageCount = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
-  const paged = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+  // A save can move the last person on a page out of the filter; don't leave
+  // the table on a page that no longer exists (the pager hides at one page).
+  const currentPage = Math.min(page, pageCount);
+  const paged = filtered.slice((currentPage - 1) * PAGE_SIZE, currentPage * PAGE_SIZE);
 
   // Keep the open form's header in step with the refreshed list.
   const refreshAfterSave = () =>
@@ -312,7 +326,7 @@ const FacultyStatusPage = () => {
             </Table.ScrollContainer>
             {pageCount > 1 && (
               <Group justify="center" mt="md">
-                <Pagination total={pageCount} value={page} onChange={setPage} size="sm" radius="md" />
+                <Pagination total={pageCount} value={currentPage} onChange={setPage} size="sm" radius="md" />
               </Group>
             )}
           </>
