@@ -53,6 +53,18 @@ def _int(value, label, default):
         raise BadParams(f"{label} must be a number.")
 
 
+def _values(raw):
+    return [v.strip() for v in (raw or "").split(",") if v.strip()]
+
+
+def any_of(field, values, lookup="exact"):
+    """Q matching a row whose field equals any of the values."""
+    q = Q()
+    for value in values:
+        q |= Q(**{f"{field}__{lookup}": value})
+    return q
+
+
 class Filters:
     """The query string every list shares (spec §5)."""
 
@@ -68,18 +80,19 @@ class Filters:
             raise BadParams("App must be fusion or sysadmin.")
         self.apps = apps or list(APPS)
         self.q = (params.get("q") or "").strip()
-        self.level = (params.get("level") or "").strip()
-        self.status = (params.get("status") or "").strip()
-        self.ip = (params.get("ip") or "").strip()
-        self.user = (params.get("user") or "").strip()
-        self.path_pattern = (params.get("path_pattern") or "").strip()
-        self.method = (params.get("method") or "").strip().upper()
+        # Click-to-filter fields take several values, comma-separated: any of them matches.
+        self.level = _values(params.get("level"))
+        self.status = _values(params.get("status"))
+        self.ip = _values(params.get("ip"))
+        self.user = _values(params.get("user"))
+        self.path_pattern = _values(params.get("path_pattern"))
+        self.method = [m.upper() for m in _values(params.get("method"))]
         self.probe = (params.get("probe") or "").strip().lower()
         self.page = max(1, _int(params.get("page"), "Page", 1))
         self.page_size = min(MAX_PAGE_SIZE, max(1, _int(params.get("page_size"), "Page size", DEFAULT_PAGE_SIZE)))
         # Not "format": DRF reserves that query parameter for its own renderers.
         self.csv = params.get("export") == "csv"
-        if self.status and not (self.status.isdigit() or self.status in ("2xx", "3xx", "4xx", "5xx")):
+        if any(not (st.isdigit() or st in ("2xx", "3xx", "4xx", "5xx")) for st in self.status):
             raise BadParams("Status must be a code such as 404, or 2xx/3xx/4xx/5xx.")
 
     @property
@@ -94,13 +107,15 @@ class Filters:
         return other
 
 
-def _status_q(status):
-    if not status:
-        return Q()
-    if status.endswith("xx"):
-        low = int(status[0]) * 100
-        return Q(status__gte=low, status__lt=low + 100)
-    return Q(status=int(status))
+def _status_q(statuses):
+    q = Q()
+    for status in statuses:
+        if status.endswith("xx"):
+            low = int(status[0]) * 100
+            q |= Q(status__gte=low, status__lt=low + 100)
+        else:
+            q |= Q(status=int(status))
+    return q
 
 
 def events(f, apply_range=True):
@@ -108,12 +123,15 @@ def events(f, apply_range=True):
     if apply_range:
         qs = qs.filter(ts__gte=f.frm, ts__lte=f.to)
     if f.level:
-        qs = qs.filter(level__in=ERROR_LEVELS) if f.level == "error" else qs.filter(level=f.level)
+        levels = set(f.level)
+        if "error" in levels:
+            levels |= set(ERROR_LEVELS)
+        qs = qs.filter(level__in=levels)
     if f.status:
         qs = qs.filter(_status_q(f.status))
     for field in ("ip", "user", "path_pattern", "method"):
         if getattr(f, field):
-            qs = qs.filter(**{field: getattr(f, field)})
+            qs = qs.filter(**{f"{field}__in": getattr(f, field)})
     if f.q:
         qs = qs.filter(Q(message__icontains=f.q) | Q(path__icontains=f.q) | Q(user__icontains=f.q)
                        | Q(ip__icontains=f.q) | Q(exc_type__icontains=f.q))
@@ -128,7 +146,7 @@ def requests(f, apply_range=True):
         qs = qs.filter(_status_q(f.status))
     for field in ("ip", "path_pattern", "method"):
         if getattr(f, field):
-            qs = qs.filter(**{field: getattr(f, field)})
+            qs = qs.filter(**{f"{field}__in": getattr(f, field)})
     if f.probe in ("1", "true", "yes"):
         qs = qs.filter(probe=True)
     elif f.probe in ("0", "false", "no"):
@@ -527,7 +545,7 @@ def _snapshot_dict(s):
         "disk_total_bytes": s.disk_total_bytes, "erp_db_bytes": s.erp_db_bytes,
         "system_db_bytes": s.system_db_bytes, "sysadmin_backup_at": _iso(s.sysadmin_backup_at),
         "sysadmin_backup_ok": s.sysadmin_backup_ok, "nightly_backup_at": _iso(s.nightly_backup_at),
-        "nightly_backup_state": s.nightly_backup_state,
+        "nightly_backup_state": s.nightly_backup_state, "audit": s.audit or {},
     }
 
 

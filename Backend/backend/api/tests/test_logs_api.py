@@ -178,6 +178,20 @@ class EventAndRequestTests(LogsApiBase):
         self.assertEqual(rows[0][:3], ["time_ist", "app", "level"])
         self.assertEqual(len(rows), 4)
 
+    def test_filters_take_several_values(self):
+        self.event(1, ip="1.1.1.1", user="prof1", level="error")
+        self.event(2, ip="2.2.2.2", user="prof2", level="warning")
+        self.event(3, ip="3.3.3.3", user="prof3", level="info")
+        self.assertEqual(self.get("logs-events", ip="1.1.1.1,2.2.2.2").json()["count"], 2)
+        self.assertEqual(self.get("logs-events", user="prof1, prof3").json()["count"], 2)
+        self.assertEqual(self.get("logs-events", level="warning,info").json()["count"], 2)
+        self.request_row(1, status=200, method="GET")
+        self.request_row(2, status=404, method="POST")
+        self.request_row(3, status=502, method="PUT")
+        self.assertEqual(self.get("logs-requests", status="404,5xx").json()["count"], 2)
+        self.assertEqual(self.get("logs-requests", method="get,put").json()["count"], 2)
+        self.assertEqual(self.get("logs-requests", status="404,abc").status_code, 400)
+
     def test_requests_summaries(self):
         for m in range(3):
             self.request_row(m + 1, path_pattern="/api/slow/", request_time_ms=3000)
@@ -270,6 +284,10 @@ class TailAndHealthTests(LogsApiBase):
         self.assertGreaterEqual(data["collector_age_seconds"], 90)
         self.assertEqual(data["latest"]["units"], {"fusion-sysadmin.service": "failed"})
         self.assertEqual([s["state"] for s in data["timeline"]["fusion-sysadmin.service"]], ["active", "failed"])
+
+    def test_health_carries_audit_state(self):
+        HealthSnapshot.objects.create(ts=self.now, units={}, audit={"warn": ["Disk free under 5 GB"]})
+        self.assertEqual(self.get("logs-health").json()["latest"]["audit"], {"warn": ["Disk free under 5 GB"]})
 
 
 class RobustnessTests(LogsApiBase):

@@ -172,6 +172,7 @@ MIDDLEWARE = [
     "django.middleware.common.CommonMiddleware",
     "django.middleware.csrf.CsrfViewMiddleware",
     "django.contrib.auth.middleware.AuthenticationMiddleware",
+    "api.audit_middleware.AuditMiddleware",  # tags ERP writes with the operator (data-change audit)
     "django.contrib.messages.middleware.MessageMiddleware",
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
 ]
@@ -231,6 +232,8 @@ DATABASE_ROUTERS = ["backend.routers.SystemDBRouter"]
 
 EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
 EMAIL_HOST = "smtp.gmail.com"
+# A stuck mail server must not freeze the log collector (nightly audit seal) or a request.
+EMAIL_TIMEOUT = env.int("EMAIL_TIMEOUT", default=30)
 EMAIL_PORT = env.int("EMAIL_PORT", default=587)
 EMAIL_USE_TLS = env.bool("EMAIL_USE_TLS", default=True)
 EMAIL_HOST_USER = env("EMAIL_HOST_USER")
@@ -327,6 +330,15 @@ LOGS_NGINX_JSON_PATH = env("LOGS_NGINX_JSON_PATH", default="/var/log/nginx/fusio
 # The nightly ERP backup cron job (~/db_backup.sh) writes its runs here.
 LOGS_NIGHTLY_BACKUP_LOG = env("LOGS_NIGHTLY_BACKUP_LOG", default="/home/fusion/db_backups/backup.log")
 LOGS_RETENTION_DAYS = env.int("LOGS_RETENTION_DAYS", default=30)
+
+# User activity / data-change audit (api/logs/audit_source.py, ops/audit.sql).
+AUDIT_RETENTION_DAYS = env.int("AUDIT_RETENTION_DAYS", default=365)
+AUDIT_ARCHIVE_DIR = env("AUDIT_ARCHIVE_DIR", default="/mnt/dell_backup/fusion-audit")
+AUDIT_SEAL_EMAIL = env("AUDIT_SEAL_EMAIL", default="")
+AUDIT_WARN_TABLE_BYTES = env.int("AUDIT_WARN_TABLE_BYTES", default=2 * 1024 ** 3)
+AUDIT_WARN_FREE_BYTES = env.int("AUDIT_WARN_FREE_BYTES", default=5 * 1024 ** 3)
+AUDIT_EARLY_ARCHIVE_FREE_BYTES = env.int("AUDIT_EARLY_ARCHIVE_FREE_BYTES", default=3 * 1024 ** 3)
+AUDIT_ARCHIVE_TIMEOUT = env.int("AUDIT_ARCHIVE_TIMEOUT", default=600)  # seconds for the NAS copy
 # The server's own addresses: Fusion's IAM bridge logs in from here, so they
 # are left out of per-IP login counts.
 LOGS_SERVER_IPS = env.list("LOGS_SERVER_IPS", default=["127.0.0.1", "172.27.16.216"])

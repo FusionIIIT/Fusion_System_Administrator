@@ -5,6 +5,7 @@ import logging
 from django.http import JsonResponse
 from rest_framework.decorators import api_view, permission_classes
 
+from ..logs import audit_queries as aq
 from ..logs import queries as q
 from ..models import LogIssue
 from ..permissions import Privileged
@@ -137,3 +138,44 @@ def tail(request):
 @logs_view()
 def health(request):
     return JsonResponse(q.health())
+
+
+# --- User activity tab (api/logs/audit_queries.py) ---------------------------
+@logs_view()
+def activity_users(request):
+    f = q.Filters(request.GET)
+    qs = aq.actions(f, request.GET).order_by("-ts", "-id")
+    if f.csv:
+        return q.csv_response("user-activity.csv", aq.USER_COLUMNS, aq.action_rows(qs[:q.CSV_CAP]))
+    data = _page(f, qs, lambda r: r)
+    data["results"] = aq.action_rows(data["results"])
+    data["summary"] = aq.action_summary(qs)
+    return JsonResponse(data)
+
+
+@logs_view()
+def activity_person(request):
+    f = q.Filters(request.GET)
+    return JsonResponse(aq.person(f, (request.GET.get("user") or "").strip()))
+
+
+@logs_view()
+def change_list(request):
+    f = q.Filters(request.GET)
+    qs = aq.changes(f, request.GET).order_by("-at", "-id")
+    if f.csv:
+        return q.csv_response("data-changes.csv", aq.CHANGE_COLUMNS, aq.change_rows(qs[:q.CSV_CAP]))
+    data = _page(f, qs, lambda r: r)
+    data["results"] = aq.change_rows(data["results"])
+    return JsonResponse(data)
+
+
+@logs_view()
+def record_history(request):
+    rows = aq.change_rows(aq.record_history(request.GET))
+    return JsonResponse({"count": len(rows), "results": rows})
+
+
+@logs_view()
+def audit_health(request):
+    return JsonResponse(aq.audit_health())

@@ -165,8 +165,8 @@ days). Passwords, tokens and OTPs are masked before anything is stored.
    ```bash
    sudo cp /etc/nginx/sites-available/fusion ~/fusion.nginx.bak      # before editing
    sudo nginx -t && sudo systemctl reload nginx
-   curl -s -o /dev/null -w '%{http_code}\n' https://fusion.iiitdmj.ac.in/api/auth/me     # not 400
-   curl -s -o /dev/null -w '%{http_code}\n' https://fusion.iiitdmj.ac.in/sysadmin/api/   # not 400
+   curl -s --resolve fusion.iiitdmj.ac.in:443:127.0.0.1 --max-time 10 -o /dev/null -w '%{http_code}\n' https://fusion.iiitdmj.ac.in/api/auth/me     # not 400
+   curl -s --resolve fusion.iiitdmj.ac.in:443:127.0.0.1 --max-time 10 -o /dev/null -w '%{http_code}\n' https://fusion.iiitdmj.ac.in/sysadmin/api/   # not 400
    sudo tail -n 2 /var/log/nginx/fusion_access.json.log            # JSON lines arrive
    ```
    A 400 means a location lost its headers: restore `~/fusion.nginx.bak` and reload.
@@ -197,6 +197,93 @@ Settings (root `.env`, all optional): `LOGS_NGINX_JSON_PATH`, `LOGS_NIGHTLY_BACK
 `LOGS_SERVER_IPS` (the server's own addresses, left out of per-IP login counts) and
 `LOGS_JOURNAL_UNITS` (`unit=app,...`). After a backend change, restart
 `fusion-log-collector` too.
+
+`api/migrations/0012_merge_0008_merge_20261118_2214_0011_logs.py` exists **only on the
+server** (it joins a server-only migration to `0011_logs`). Keep it: deleting it breaks
+`migrate`.
+
+### User activity audit (one-time setup)
+
+The **User activity** tab on the Logs page shows every login and every write in Fusion and
+the System Admin: who, which role they used (and whether they really held it), and the
+exact values each write changed in the database. A trigger on every ERP table records the
+changed values, so changes made outside the website (a `manage.py` command, `psql`, a
+script) are recorded too, marked "Outside the website" with the database user and address.
+Data is kept on this server for a year (`AUDIT_RETENTION_DAYS`, 365), then moved to the
+NAS. Just after midnight (from 00:10 IST) a "seal" email records the finished day's count
+and chain hash; keep those emails, they prove the audit was not edited later (see
+"Checking the audit" below).
+
+Order matters: Fusion and its client first, so writes arrive tagged with who made them.
+
+1. **Deploy Fusion** (branch `feat/audit-context`: tags each database connection with the
+   acting user and role, logs one line per login and write) and **the Fusion client**
+   (branch `feat/role-header`: sends the role the user picked) with `~/deploy.sh`.
+2. **Pull the System Admin** and update its tables:
+   ```bash
+   cd ~/Fusion_System_Administrator && git pull
+   cd Backend/backend
+   python manage.py makemigrations api --merge --noinput    # joins the server-only 0012 merge to 0012_audit
+   python manage.py migrate --database=system_db            # adds logs_user_action, logs_audit_change, logs_audit_seal
+   python manage.py check
+   sudo systemctl restart fusion-sysadmin fusion-log-collector
+   ```
+   Rebuild the client as in "Updating an existing deployment" (step 3).
+3. **Settings** in the root `.env`, then restart `fusion-log-collector`:
+   ```
+   AUDIT_SEAL_EMAIL=<who receives the nightly seal email>
+   AUDIT_ARCHIVE_DIR=/mnt/dell_backup/fusion-audit      # must exist on the NAS share
+   ```
+   Optional: `AUDIT_RETENTION_DAYS` (365), `AUDIT_ARCHIVE_TIMEOUT` (600 s for the NAS copy),
+   `EMAIL_TIMEOUT` (30 s), `AUDIT_WARN_TABLE_BYTES` (2 GB),
+   `AUDIT_WARN_FREE_BYTES` (5 GB), `AUDIT_EARLY_ARCHIVE_FREE_BYTES` (3 GB: below this much
+   free disk the oldest month goes to the NAS early). Nothing is deleted from this server
+   until its archive file has been written to the NAS and read back.
+4. **Install the trigger**, as the database user the System Admin connects as (`DB_USER`
+   in the root `.env`; it must own the ERP tables, as for Role history):
+   ```bash
+   cd ~/Fusion_System_Administrator/Backend/backend
+   python manage.py audit_install
+   # Audit installed. Newly covered: N table(s). Not covered: none.
+   ```
+   Running it again is safe. A table busy for more than 5 seconds, or one this user does
+   not own, is skipped and listed under "Not covered"; fix that and run it again. Tables named in "Not covered" also show as an
+   amber **Audit** pill on the Logs page.
+5. **After every Fusion migrate**, new tables need the trigger too. Add this line to
+   `~/deploy.sh` (and its master copy `~/Desktop/deploy.sh`) right after Fusion's
+   `migrate`:
+   ```bash
+   (cd ~/Fusion_System_Administrator/Backend/backend && ~/Fusion_System_Administrator/venv/bin/python manage.py audit_install) \
+     || echo "!!! audit_install failed: run it by hand (DEPLOYMENT.md, User activity audit)"
+   ```
+   The `|| echo` matters: `deploy.sh` stops on any error, and an audit problem must not
+   leave Fusion half-deployed (migrated but not restarted).
+6. **journald must not drop the action lines.** A bulk upload logs many lines in a second;
+   journald's default rate limit would drop some. Raise it:
+   ```bash
+   sudo mkdir -p /etc/systemd/journald.conf.d
+   printf '[Journal]\nRateLimitIntervalSec=30s\nRateLimitBurst=20000\n' | sudo tee /etc/systemd/journald.conf.d/fusion.conf
+   sudo systemctl restart systemd-journald
+   ```
+   If lines are still dropped, the Audit pill says "journald dropped N log lines".
+7. **Check**: change something small in Fusion (for example your own profile), then open
+   Logs → User activity. The write shows with your role, and opening the row shows the old
+   and new values. Logs → User activity → Data changes lists it as "Website". The
+   **Audit** pill turns green within a minute.
+
+**Checking the audit.** The collector rechecks the hash chain every hour and compares
+every kept day with its seal; a mismatch turns the Audit pill red. To check by hand, or to
+prove a day against its seal email (kept off this server, so it still counts if someone
+rewrote the database):
+```bash
+python manage.py audit_verify --full
+python manage.py audit_verify --day 15-12-2026 --hash <chain hash from that day's email>
+```
+It prints what matches and exits 1 on any mismatch.
+
+**After a database restore** (from the Backup page or by hand), run
+`python manage.py audit_install` again. Recorded history lives in `system_db` and is not
+touched by an ERP restore.
 
 ---
 

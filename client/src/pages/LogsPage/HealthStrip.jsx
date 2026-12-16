@@ -14,6 +14,18 @@ const NIGHTLY = {
   unknown: { color: "gray", text: "no backup log found" },
 };
 
+// The data-change audit: red when the hash chain no longer matches, amber on any warning.
+const auditPill = (audit) => {
+  if (!audit || !audit.warn) return { color: "gray", tip: "No audit check yet (the log collector records one every minute)." };
+  if (audit.chain_broken_at || audit.seal_broken) return { color: "red", tip: audit.warn.join(" · ") };
+  if (audit.warn.length) return { color: "yellow", tip: audit.warn.join(" · ") };
+  const seal = audit.last_seal;
+  return {
+    color: "green",
+    tip: `Every database change is being recorded and the chain checks out.${seal ? ` Last daily seal: ${seal.day}${seal.emailed ? ", emailed" : ""}.` : ""}`,
+  };
+};
+
 const Pill = ({ color, label, tip }) => (
   <Tooltip label={tip} withArrow multiline w={260} disabled={!tip}>
     <Badge color={color} variant="dot" size="lg" radius="sm" tt="none">
@@ -81,6 +93,7 @@ const HealthStrip = ({ tick }) => {
           />
           <Pill color={nightly.color} label="Nightly NAS backup"
             tip={`${latest?.nightly_backup_at ? ist(latest.nightly_backup_at) + ": " : ""}${nightly.text}`} />
+          <Pill {...auditPill(latest?.audit)} label="Audit" />
           <Text size="sm" c="dimmed" ml="auto">
             Disk free {bytes(latest?.disk_free_bytes)} of {bytes(latest?.disk_total_bytes)} · ERP DB{" "}
             {bytes(latest?.erp_db_bytes)} · System DB {bytes(latest?.system_db_bytes)}

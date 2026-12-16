@@ -71,13 +71,14 @@ class LoginView(ObtainAuthToken):
             attempted = request.data.get("username", "") if hasattr(request.data, "get") else ""
             auth_logger.warning(
                 "console login failed",
-                extra={"request": request._request, "username": str(attempted or "")[:150]},
+                extra={"request": request._request, "username": str(attempted or "")[:150],
+                       "action": "login_failed"},
             )
             raise
         user = serializer.validated_data["user"]
         auth_logger.info(
             "console login ok",
-            extra={"request": request._request, "username": user.get_username()},
+            extra={"request": request._request, "username": user.get_username(), "action": "login"},
         )
         Token.objects.filter(user=user).delete()
         token = Token.objects.create(user=user)
@@ -89,6 +90,8 @@ class LoginView(ObtainAuthToken):
 @api_view(["POST"])
 def logout_view(request):
     """Server-side logout: revoke the caller's token and clear the auth cookie."""
+    auth_logger.info("console logout", extra={
+        "request": request._request, "username": request.user.get_username(), "action": "logout"})
     Token.objects.filter(user=request.user).delete()
     response = Response({"message": "Logged out."})
     response.delete_cookie(
