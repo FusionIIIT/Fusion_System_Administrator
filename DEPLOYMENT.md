@@ -335,7 +335,9 @@ python manage.py import_employees ~/employees.csv --apply --by <your username>
 ```
 
 - Matching: PF No., then email, then the username in an @iiitdmj.ac.in email,
-  then the exact name (flagged "matched by name only": check those first).
+  then the exact name. Rows matched by name only are skipped until you check
+  them in the dry run and rerun with `--accept-name-matches`.
+- A later status cancels a scheduled return (Returns on) dated after it.
 - Names are never overwritten; an @iiitdmj.ac.in email is never replaced by a
   personal one; a staff designation that gives module access is not assigned.
 - The status is recorded as a change dated the run day, so login follows it.

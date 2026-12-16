@@ -167,6 +167,69 @@ class ImportTests(TestCase):
                              email="rkumar@iiitdmj.ac.in", designation="Deputy Registrar")], apply=True)
         self.assertEqual(self.held(AuthUser.objects.get(username="rkumar")), [])
 
+    # -- review fixes ------------------------------------------------------------
+    def test_non_basic_faculty_designation_never_removes_the_basic_one(self):
+        prof = self.person(username="averma", designation="Professor")
+        result = self.run_import([row(pf_no="41", name="Asha Verma", email="averma@iiitdmj.ac.in",
+                                      designation="Visiting Faculty")], apply=True)
+        self.assertEqual(self.held(prof), ["Professor"])
+        self.assertIn("Visiting Faculty is not a faculty designation", result["report"])
+
+    def test_name_only_match_is_not_applied_without_the_flag(self):
+        prof = self.person(username="averma")
+        result = self.run_import([row(pf_no="41", name="Asha Verma", email="asha.v@gmail.com",
+                                      status="RETIRED")], apply=True)
+        self.assertIn("--accept-name-matches", result["plans"][0].problem)
+        self.assertTrue(AuthUser.objects.get(pk=prof.pk).is_active)
+        accepted = imp.run([row(pf_no="41", name="Asha Verma", email="asha.v@gmail.com",
+                                status="RETIRED")], apply=True, operator="op", today=TODAY,
+                           accept_name_matches=True)
+        self.assertEqual(accepted["plans"][0].problem, "")
+        self.assertFalse(AuthUser.objects.get(pk=prof.pk).is_active)
+
+    def test_status_is_normalised_and_checked(self):
+        self.person(username="averma")
+        same = self.run_import([row(pf_no="41", name="Asha Verma", email="averma@iiitdmj.ac.in",
+                                    status=" in_service ")])
+        self.assertIsNone(same["plans"][0].status_change)
+        blank = self.run_import([row(pf_no="194", name="Ravi Mishra", email="rmishra@iiitdmj.ac.in",
+                                     status="")], apply=True)
+        self.assertEqual(blank["plans"][0].problem, "")
+        self.assertTrue(AuthUser.objects.get(username="rmishra").is_active)
+        bad = self.run_import([row(pf_no="195", name="Ravi Rao", email="rrao@iiitdmj.ac.in",
+                                   status="On leave")])
+        self.assertIn("unknown status", bad["plans"][0].problem)
+
+    def test_staff_basic_designation_conflict_is_caught_at_planning(self):
+        GlobalsDesignation.objects.create(name="Registrar", full_name="Registrar", type="administrative",
+                                          basic=True, category="staff")
+        GlobalsDesignation.objects.create(name="Compounder", full_name="Compounder", type="administrative",
+                                          basic=True, category="staff")
+        clerk = self.person(kind="staff", username="reg1", designation="Compounder")
+        result = self.run_import([row(kind="staff", pf_no="900", name="Asha Verma", email="reg1@iiitdmj.ac.in",
+                                      designation="Registrar", gender="", department="")], apply=True)
+        self.assertEqual(self.held(clerk), ["Compounder"])
+        self.assertIn("already holds the basic designation Compounder", result["report"])
+
+    def test_two_rows_for_one_person_skip_the_second(self):
+        self.person(username="averma")
+        result = self.run_import([
+            row(pf_no="41", name="Asha Verma", email="averma@iiitdmj.ac.in", status="RESIGNED"),
+            row(pf_no="", name="Asha Verma", email="averma@iiitdmj.ac.in", status="RESIGNED"),
+        ], apply=True)
+        self.assertEqual(result["plans"][0].problem, "")
+        self.assertIn("same person as an earlier row", result["plans"][1].problem)
+        self.assertEqual(result["failed"], [])
+
+    def test_long_pf_number_is_a_problem(self):
+        result = self.run_import([row(pf_no="1" * 21, name="Ravi Mishra", email="rmishra@iiitdmj.ac.in")])
+        self.assertIn("PF No. is longer than 20", result["plans"][0].problem)
+
+    def test_lower_case_gender_gives_the_right_title(self):
+        self.run_import([row(pf_no="194", title="", name="Ravi Mishra", gender="m",
+                             email="rmishra@iiitdmj.ac.in")], apply=True)
+        self.assertEqual(GlobalsExtrainfo.objects.get(id="rmishra").title, "Mr.")
+
     # -- status -----------------------------------------------------------------
     def test_status_from_the_list_is_recorded_and_cuts_login(self):
         prof = self.person(username="averma")

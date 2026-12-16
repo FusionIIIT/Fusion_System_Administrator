@@ -80,4 +80,5 @@ def restore_faculty(request):
 @api_view(["POST"])
 @permission_classes(Privileged)
 def cancel_faculty_status(request):
-    return _run(service.cancel_upcoming, request.data.get("id"), _operator(request))
+    return _run(service.cancel_upcoming, request.data.get("id"), _operator(request), None,
+                request.data.get("kind", "faculty"))

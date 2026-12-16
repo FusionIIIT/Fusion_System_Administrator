@@ -58,6 +58,7 @@ def note_for(today):
 class Plan:
     row: dict
     kind: str
+    status: str = ""                                    # normalised code, "" = no status in the list
     user: object = None
     match_by: str = ""
     create: bool = False
@@ -155,16 +156,27 @@ def _find(row):
 
 
 # -- planning (reads only) ---------------------------------------------------------
-def plan_row(row, today):
+def plan_row(row, today, accept_name_matches=False):
     kind = (row.get("kind") or "").strip().lower()
-    plan = Plan(row=row, kind=kind)
+    row = {**row, "pf_no": (row.get("pf_no") or "").strip()}
+    plan = Plan(row=row, kind=kind, status=(row.get("status") or "").strip().upper())
     if kind not in KINDS:
         plan.problem = f"unknown kind {kind!r}"
+        return plan
+    if plan.status and plan.status not in faculty_status.LABELS:
+        plan.problem = f"unknown status {row['status']!r} (use a code such as IN_SERVICE)"
+        return plan
+    if len(row["pf_no"]) > 20:
+        plan.problem = "PF No. is longer than 20 characters"
         return plan
     try:
         plan.user, plan.match_by = _find(row)
     except ValueError as exc:
         plan.problem = str(exc)
+        return plan
+    if plan.match_by == "name" and not accept_name_matches:
+        plan.problem = (f"matched by name only to {plan.user.username}: check it is the same person, "
+                        "then rerun with --accept-name-matches")
         return plan
     if plan.user is None:
         _plan_create(plan, today)
@@ -203,7 +215,7 @@ def _plan_create(plan, today):
         plan.designation = ("", _staff_designation(plan, _designation_name(row, plan.kind)))
     else:
         plan.designation = ("", _designation_name(row, plan.kind))
-    plan.status_change = ("", row["status"].strip())
+    plan.status_change = ("", plan.status) if plan.status else None
 
 
 def _plan_update(plan, today):
@@ -271,19 +283,28 @@ def _plan_update(plan, today):
                 .values_list("designation__name", flat=True))
     if plan.kind == "faculty":
         basics = [name for name in held if name in FACULTY_BASICS]
-        if len(basics) > 1:
+        if wanted not in FACULTY_BASICS:
+            plan.notes.append(f"{wanted} is not a faculty designation (Professor, Associate or Assistant "
+                              "Professor); not changed")
+        elif len(basics) > 1:
             plan.notes.append(f"holds {', '.join(basics)}; designation not changed")
         elif wanted not in basics:
             plan.designation = (basics[0] if basics else "", wanted)
     elif wanted not in held and _staff_designation(plan, wanted):
-        plan.designation = ("", wanted)
+        held_basic = [d.name for d in GlobalsDesignation.objects.filter(
+            designees__user_id=user.id, basic=True)]
+        target = GlobalsDesignation.objects.filter(name__iexact=wanted).first()
+        if target and target.basic and held_basic:
+            plan.notes.append(f"list designation {wanted} is basic and {user.username} already holds the "
+                              f"basic designation {held_basic[0]}; not changed")
+        else:
+            plan.designation = ("", wanted)
 
     # Status.
     changes = list(FacultyStatusChange.objects.filter(username=user.username))
     now = faculty_status.status_fields(user, extra, changes, today)["status"]
-    status = row["status"].strip()
-    if status and status != now:
-        plan.status_change = (now, status)
+    if plan.status and plan.status != now:
+        plan.status_change = (now, plan.status)
 
 
 # -- applying ---------------------------------------------------------------------
@@ -307,9 +328,10 @@ def _apply_one(plan, operator, today):
                 last_name=last, email=email, is_staff=plan.kind == "staff", is_superuser=False,
                 is_active=True, date_joined=datetime.datetime.now())
             title = TITLES.get(row["title"].strip().lower(), "")
+            sex = row["gender"].strip().upper()[:1] or TITLE_SEX.get(title, "")
             extra = GlobalsExtrainfo.objects.create(
-                id=user.username, user=user, title=title or ("Mr." if row["gender"] == "M" else "Ms."),
-                sex=row["gender"].strip().upper()[:1] or TITLE_SEX.get(title, ""),
+                id=user.username, user=user, title=title or ("Mr." if sex == "M" else "Ms."),
+                sex=sex,
                 date_of_birth=datetime.date(1970, 1, 1), user_status="PRESENT", address="NA",
                 phone_no=_phone(row["phone"]) or 9999999999, user_type=plan.kind, about_me="NA",
                 department=_department(row["department"]) if plan.kind == "faculty" else None,
@@ -365,7 +387,8 @@ def _describe(plan):
         row = plan.row
         lines = [f"CREATE  {plan.label} as {row['email'].strip().lower().split('@')[0]} ({plan.kind}"
                  f"{', ' + row['department'] if row['department'] else ''}, {plan.designation[1] or 'no designation'})",
-                 f"        {status_text}; no email sent, set a password with Reset Password"]
+                 f"        {status_text or 'no status in the list'}; no email sent, "
+                 "set a password with Reset Password"]
         return lines + [f"        note: {text}" for text in plan.notes]
     changes = [f"{name}: {_show(old)} -> {_show(new)}"
                for name, (old, new) in {**plan.extra_updates, **plan.user_updates}.items()]
@@ -382,10 +405,18 @@ def _describe(plan):
     return lines
 
 
-def run(rows, apply=False, operator="import_employees", today=None):
+def run(rows, apply=False, operator="import_employees", today=None, accept_name_matches=False):
     """Plan every row, report, and with ``apply`` write each plan."""
     today = today or faculty_status.today_ist()
-    plans = [plan_row(row, today) for row in rows]
+    plans = [plan_row(row, today, accept_name_matches) for row in rows]
+    seen = set()
+    for plan in plans:
+        if plan.problem:
+            continue
+        who = plan.user.pk if plan.user else plan.row["email"].strip().lower()
+        if who in seen:
+            plan.problem = "same person as an earlier row; skipped"
+        seen.add(who)
     failed = []
     if apply:
         for plan in plans:

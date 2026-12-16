@@ -271,7 +271,7 @@ const FacultyArchivePanel = ({ kind = "faculty" }) => {
                           {r.status === NOT_RECORDED ? "—" : showDate(r.effective_from)}
                         </Table.Td>
                         <Table.Td>
-                          {r.upcoming ? <UpcomingNote upcoming={r.upcoming} onCancelled={load} prefix={false} /> : "—"}
+                          {r.upcoming ? <UpcomingNote upcoming={r.upcoming} onCancelled={load} prefix={false} kind={kind} /> : "—"}
                         </Table.Td>
                       </Table.Tr>
                     ))}

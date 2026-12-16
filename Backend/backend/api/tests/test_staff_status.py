@@ -9,7 +9,7 @@ from rest_framework.test import APIClient
 
 from iam.tests.erp_fixture import ErpFactory
 
-from ..models import ArchiveLog
+from ..models import ArchiveLog, FacultyStatusChange
 from ..models.erp import AuthUser, GlobalsExtrainfo, GlobalsFaculty, Staff
 from ..services import archive
 from ..services import faculty_status as svc
@@ -103,3 +103,39 @@ class PfNumberOnArchiveTests(TestCase):
         faculty_rows = archive.list_people("faculty", False, {})["results"]
         self.assertEqual(faculty_rows[0]["username"], prof.username)
         self.assertEqual(faculty_rows[0]["pf_no"], "")
+
+
+class ReviewFixTests(TestCase):
+    databases = {"default", "system_db"}
+
+    def setUp(self):
+        factory = ErpFactory(seed=23)
+        self.clerk = make(factory, "staff")
+        self.prof = make(factory, "faculty")
+
+    def test_a_later_status_cancels_the_scheduled_return(self):
+        svc.set_status(self.prof.username, "ON_DEPUTATION", "", "2026-12-16", "", "op", TODAY,
+                       returns_on="2027-03-01")
+        svc.set_status(self.prof.username, "TERMINATED", "", "2026-12-20", "", "op", TODAY)
+        svc.apply_due(today=datetime.date(2027, 3, 1))
+        self.assertFalse(AuthUser.objects.get(pk=self.prof.pk).is_active)
+        back = FacultyStatusChange.objects.get(username=self.prof.username, status="IN_SERVICE")
+        self.assertIsNotNone(back.cancelled_at)
+
+    def test_restore_cancels_the_scheduled_return(self):
+        svc.change_status([self.clerk.username], "SUSPENDED", "", "2026-12-16", "", "op", TODAY,
+                          returns_on="2027-01-10", kind="staff")
+        svc.restore([self.clerk.username], "op", TODAY, kind="staff")
+        self.assertIsNone(svc.list_faculty(kind="staff")["results"][0]["upcoming"])
+
+    def test_cancel_is_scoped_by_kind(self):
+        svc.set_status(self.prof.username, "RETIRED", "", "2027-06-30", "", "op", TODAY)
+        change_id = svc.list_faculty()["results"][0]["upcoming"]["id"]
+        with self.assertRaises(svc.ServiceError):
+            svc.cancel_upcoming(change_id, "op", TODAY, kind="staff")
+        svc.cancel_upcoming(change_id, "op", TODAY, kind="faculty")
+        self.assertIsNone(svc.list_faculty()["results"][0]["upcoming"])
+
+    def test_kind_that_is_not_text_is_a_400(self):
+        with self.assertRaises(svc.ServiceError):
+            svc.list_faculty(kind=["staff"])

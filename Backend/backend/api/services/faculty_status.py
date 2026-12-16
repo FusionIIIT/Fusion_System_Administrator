@@ -147,7 +147,7 @@ def _current(username, today):
 
 
 def _kind(kind):
-    kind = (kind or "faculty").strip().lower()
+    kind = str(kind or "faculty").strip().lower()
     if kind not in PROFILES:
         raise _bad("Choose faculty or staff.")
     return kind
@@ -275,6 +275,19 @@ DUPLICATE = "duplicate"    # same as what already decides (or is already schedul
 FIXED = "fixed"            # same as what decides, but the account did not match: brought in line
 
 
+RETURN_PREFIX = "Returns from "
+
+
+def _cancel_returns(username, when, operator):
+    """A new change replaces any scheduled return (from a temporary status)
+    dated after it: a person put on deputation and then terminated must not
+    get login back on the old return date."""
+    FacultyStatusChange.objects.filter(
+        username=username, remarks__startswith=RETURN_PREFIX, effective_from__gt=when,
+        applied_at__isnull=True, cancelled_at__isnull=True,
+    ).update(cancelled_at=timezone.now(), cancelled_by=operator or "")
+
+
 def _save_one(faculty, status, other_text, when, remarks, operator, today):
     """Record one change for one person and apply it when due.
 
@@ -287,6 +300,7 @@ def _save_one(faculty, status, other_text, when, remarks, operator, today):
     if when > today:
         if _identical_upcoming(username, status, other_text, when):
             return DUPLICATE, None, False
+        _cancel_returns(username, when, operator)
         FacultyStatusChange.objects.create(
             username=username, status=status, other_text=other_text, effective_from=when,
             remarks=remarks, changed_by=operator or "",
@@ -295,6 +309,7 @@ def _save_one(faculty, status, other_text, when, remarks, operator, today):
     if _same(_current(username, today), status, other_text, when):
         deciding, changed = _bring_in_line(faculty, operator, today)
         return (FIXED if changed else DUPLICATE), deciding, changed
+    _cancel_returns(username, when, operator)
     change = FacultyStatusChange.objects.create(
         username=username, status=status, other_text=other_text, effective_from=when,
         remarks=remarks, changed_by=operator or "",
@@ -337,7 +352,7 @@ def set_status(username, status, other_text, effective_from, remarks, operator, 
             what = "already scheduled for" if when > today else "already"
             raise _bad(f"{user.username} is {what} {label} from {_show(when)}.")
         if back:
-            _save_one(faculty, DEFAULT_STATUS, "", back, f"Returns from {LABELS[status]}", operator, today)
+            _save_one(faculty, DEFAULT_STATUS, "", back, f"{RETURN_PREFIX}{LABELS[status]}", operator, today)
 
     login = _login_after(faculty)
     faculty.id.refresh_from_db()
@@ -404,7 +419,7 @@ def change_status(usernames, status, other_text, effective_from, remarks, operat
                 continue
             outcome, _deciding, changed = _save_one(faculty, status, other_text, when, remarks, operator, today)
             if back:
-                _save_one(faculty, DEFAULT_STATUS, "", back, f"Returns from {LABELS[status]}", operator, today)
+                _save_one(faculty, DEFAULT_STATUS, "", back, f"{RETURN_PREFIX}{LABELS[status]}", operator, today)
             login = _login_after(faculty)
             logins.append(login)
             overridden += outcome == OVERRIDDEN
@@ -454,8 +469,10 @@ def restore(usernames, operator, today=None, kind="faculty"):
     return result
 
 
-def cancel_upcoming(change_id, operator, today=None):
-    """Cancel a change whose date has not come yet. It stays in the history."""
+def cancel_upcoming(change_id, operator, today=None, kind="faculty"):
+    """Cancel a change whose date has not come yet. It stays in the history.
+    The change must belong to a person of ``kind`` (faculty or staff)."""
+    kind = _kind(kind)
     today = today or today_ist()
     try:
         change_id = int(change_id)
@@ -464,6 +481,7 @@ def cancel_upcoming(change_id, operator, today=None):
     change = FacultyStatusChange.objects.filter(pk=change_id).first()
     if change is None:
         raise ServiceError({"success": False, "message": "No such status change."}, status=404)
+    _find_faculty(change.username, kind)
     if change.applied_at or change.cancelled_at or change.effective_from <= today:
         raise _bad("Only an upcoming change can be cancelled.")
     change.cancelled_at = timezone.now()

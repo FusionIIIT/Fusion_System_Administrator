@@ -50,7 +50,7 @@ export const restoreFaculty = async (usernames, kind = "faculty") => {
   return data;
 };
 
-export const cancelFacultyStatus = async (id) => {
-  const { data } = await axiosInstance.post(`${BASE}/cancel/`, { id });
+export const cancelFacultyStatus = async (id, kind = "faculty") => {
+  const { data } = await axiosInstance.post(`${BASE}/cancel/`, { id, kind });
   return data;
 };

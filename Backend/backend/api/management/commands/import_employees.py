@@ -23,6 +23,8 @@ class Command(BaseCommand):
         parser.add_argument("csv_path")
         parser.add_argument("--apply", action="store_true", help="Write the changes (default: report only).")
         parser.add_argument("--by", default="import_employees", help="Name recorded as the operator.")
+        parser.add_argument("--accept-name-matches", action="store_true",
+                            help="Also apply rows matched by name only (check them in the dry run first).")
 
     def handle(self, *args, **options):
         try:
@@ -34,5 +36,6 @@ class Command(BaseCommand):
                 rows = [{key: (value or "") for key, value in row.items()} for row in reader]
         except OSError as exc:
             raise CommandError(str(exc))
-        result = employee_import.run(rows, apply=options["apply"], operator=options["by"])
+        result = employee_import.run(rows, apply=options["apply"], operator=options["by"],
+                                     accept_name_matches=options["accept_name_matches"])
         self.stdout.write(result["report"])
