@@ -16,3 +16,18 @@ export const setFacultyStatus = async ({ username, status, other_text, effective
   const { data } = await axiosInstance.post(`${BASE}/set/`, { username, status, other_text, effective_from, remarks });
   return data;
 };
+
+export const changeFacultyStatus = async ({ usernames, status, other_text, effective_from, remarks }) => {
+  const { data } = await axiosInstance.post(`${BASE}/change/`, { usernames, status, other_text, effective_from, remarks });
+  return data;
+};
+
+export const restoreFaculty = async (usernames) => {
+  const { data } = await axiosInstance.post(`${BASE}/restore/`, { usernames });
+  return data;
+};
+
+export const cancelFacultyStatus = async (id) => {
+  const { data } = await axiosInstance.post(`${BASE}/cancel/`, { id });
+  return data;
+};
