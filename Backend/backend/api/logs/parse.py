@@ -80,6 +80,9 @@ def parse_journal_entry(entry, unit_apps):
         return None
     ts = datetime.datetime.fromtimestamp(micros / 1e6, tz=datetime.timezone.utc)
     base = {"ts": ts, "app": app, "unit": unit, "source_cursor": _cursor_key(cursor)}
+    if "MESSAGE" in entry and entry["MESSAGE"] is None:
+        # journalctl prints null for a field it will not show in full; keep a trace of it.
+        return _empty_row(**base, level="warning", logger=PLAIN_LOGGER, message="message too large to read")
     message = _text(entry.get("MESSAGE"))
 
     lifecycle = _LIFECYCLE.get(entry.get("MESSAGE_ID", ""))

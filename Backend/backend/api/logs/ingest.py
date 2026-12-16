@@ -1,12 +1,22 @@
 """Store parsed rows once, and keep the grouped issues up to date."""
-from django.db import models, transaction
+import datetime
+import logging
+
+from django.db import InterfaceError, OperationalError, models, transaction
 
 from ..models import LogEvent, LogIssue, RequestLog
 from .masking import mask_text, mask_url, path_pattern
 from .parse import fingerprint
 
 DB = "system_db"
+# The database being unreachable is not a bad line: let the collector retry the batch.
+_DB_DOWN = (OperationalError, InterfaceError)
 _ISSUE_LEVELS = {"error", "critical"}
+# Django's own "Internal Server Error: /path" line for a 500 the view already logged.
+_SERVER_ERROR_LOGGER = "django.request"
+_LINK_WINDOW = datetime.timedelta(minutes=10)
+
+logger = logging.getLogger(__name__)
 
 
 def _fit(model, row):
@@ -17,10 +27,19 @@ def _fit(model, row):
         if name == "id" or name not in row:
             continue
         value = row[name]
-        if isinstance(value, str) and isinstance(field, models.CharField):
-            value = value[: field.max_length]
+        if isinstance(value, str):
+            value = value.replace("\x00", "")  # Postgres text cannot hold NUL
+            if isinstance(field, models.CharField):
+                value = value[: field.max_length]
         out[name] = value
     return out
+
+
+def _strip_nul(row):
+    """Postgres text cannot hold NUL, and one refused row would hold up its whole batch."""
+    for key, value in row.items():
+        if isinstance(value, str) and "\x00" in value:
+            row[key] = value.replace("\x00", "")
 
 
 def _new_only(rows, key, model):
@@ -38,30 +57,101 @@ def _new_only(rows, key, model):
     return [r for r in unique if r[key] not in existing]
 
 
+def _store_row_by_row(store, rows, what):
+    """A batch the database refused: store what it accepts, skip and count the rest,
+    so one bad line never stops the source."""
+    stored = skipped = 0
+    for row in rows:
+        try:
+            stored += store([row])
+        except _DB_DOWN:
+            raise
+        except Exception as exc:
+            skipped += 1
+            # Type only: the message may carry the very text the database refused.
+            logger.warning("Skipped a %s line the database refused (%s)", what, type(exc).__name__)
+    if skipped:
+        logger.warning("Stored %d %s lines, skipped %d", stored, what, skipped)
+    return stored
+
+
 def ingest_events(rows):
     """Store new journal rows; group error rows into issues. Returns the number stored."""
     new = _new_only(rows, "source_cursor", LogEvent)
     if not new:
         return 0
-    groups = {}
+    try:
+        return _store_events(new)
+    except _DB_DOWN:
+        raise
+    except Exception:
+        return _store_row_by_row(_store_events, new, "journal")
+
+
+def _is_handled_server_error(row):
+    return (row.get("logger") == _SERVER_ERROR_LOGGER and not row.get("traceback")
+            and bool(row.get("request_id")))
+
+
+def _store_events(new):
+    groups, server_errors = {}, []
     for row in new:
+        _strip_nul(row)  # before grouping too: issue titles come from the same text
         row["message"] = mask_text(row.get("message"))
         row["traceback"] = mask_text(row.get("traceback"))
         row["path"] = mask_url(row.get("path") or "")
         if row["path"] and not row.get("path_pattern"):
             row["path_pattern"] = path_pattern(row["path"])
         if row.get("level") in _ISSUE_LEVELS and row.get("kind", "log") == "log":
-            fp, culprit, title = fingerprint(row["app"], row.get("exc_type", ""), row["traceback"],
-                                             row.get("logger", ""), row["message"])
-            groups.setdefault(fp, {"rows": [], "culprit": culprit, "title": title})["rows"].append(row)
+            if _is_handled_server_error(row):
+                server_errors.append(row)  # joins its request's traceback issue if there is one
+            else:
+                _add_to_group(groups, row)
     with transaction.atomic(using=DB):
         for fp, group in groups.items():
             issue = _upsert_issue(fp, group)
             for row in group["rows"]:
                 row["issue_id"] = issue.pk
+        _link_server_errors(server_errors, groups)
         LogEvent.objects.using(DB).bulk_create(
             [LogEvent(**_fit(LogEvent, row)) for row in new], ignore_conflicts=True, batch_size=500)
     return len(new)
+
+
+def _add_to_group(groups, row):
+    fp, culprit, title = fingerprint(row["app"], row.get("exc_type", ""), row["traceback"],
+                                     row.get("logger", ""), row["message"])
+    groups.setdefault(fp, {"rows": [], "culprit": culprit, "title": title})["rows"].append(row)
+
+
+def _link_server_errors(server_errors, groups):
+    """Django logs "Internal Server Error: /path" after a view logged the exception itself.
+    That is the same error: attach it to the traceback's issue without counting it again.
+    A 500 nobody logged keeps its own issue (the page notes it has no traceback)."""
+    if not server_errors:
+        return
+    by_request = {}
+    for group in groups.values():
+        for row in group["rows"]:
+            if row.get("traceback") and row.get("request_id"):
+                by_request.setdefault(row["request_id"], row["issue_id"])
+    wanted = {r["request_id"] for r in server_errors} - set(by_request)
+    if wanted:
+        since = min(r["ts"] for r in server_errors) - _LINK_WINDOW
+        earlier = (LogEvent.objects.using(DB).filter(request_id__in=wanted, ts__gte=since, issue__isnull=False)
+                   .exclude(traceback="").values_list("request_id", "issue_id"))
+        for request_id, issue_id in earlier:
+            by_request.setdefault(request_id, issue_id)
+    unlinked = {}
+    for row in server_errors:
+        if row["request_id"] in by_request:
+            row["issue_id"] = by_request[row["request_id"]]
+        else:
+            _add_to_group(unlinked, row)
+    for fp, group in unlinked.items():
+        issue = _upsert_issue(fp, group)
+        for row in group["rows"]:
+            row["issue_id"] = issue.pk
 
 
 def _upsert_issue(fp, group):
@@ -90,7 +180,18 @@ def _upsert_issue(fp, group):
 def ingest_requests(rows):
     """Store new nginx rows. Returns the number stored."""
     new = _new_only(rows, "line_key", RequestLog)
-    if new:
+    if not new:
+        return 0
+    try:
+        return _store_requests(new)
+    except _DB_DOWN:
+        raise
+    except Exception:
+        return _store_row_by_row(_store_requests, new, "nginx")
+
+
+def _store_requests(new):
+    with transaction.atomic(using=DB):
         RequestLog.objects.using(DB).bulk_create(
             [RequestLog(**_fit(RequestLog, row)) for row in new], ignore_conflicts=True, batch_size=500)
     return len(new)

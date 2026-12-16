@@ -165,6 +165,7 @@ APSCHEDULER_DATETIME_FORMAT = "N j, Y, f:s a"
 APSCHEDULER_RUN_NOW_TIMEOUT = 25
 
 MIDDLEWARE = [
+    "api.logs.jsonlog.RequestContextMiddleware",  # request fields for log lines (Logs page)
     "django.middleware.security.SecurityMiddleware",
     "django.contrib.sessions.middleware.SessionMiddleware",
     "corsheaders.middleware.CorsMiddleware",

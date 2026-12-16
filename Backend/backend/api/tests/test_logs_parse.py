@@ -123,3 +123,14 @@ class FingerprintTests(SimpleTestCase):
         tb = traceback_text(path="/home/fusion/Fusion_System_Administrator/Backend/backend/api/views/backups.py",
                             func="restore_backup")
         self.assertEqual(fingerprint("sysadmin", "KeyError", tb, "x", "y")[1], "api/views/backups.py:restore_backup")
+
+
+class OversizedJournalFieldTests(SimpleTestCase):
+    def test_null_message_is_kept_as_a_warning(self):
+        # journalctl writes null for a field it would not print in full; keep a trace of it.
+        entry = {"__CURSOR": "n1", "__REALTIME_TIMESTAMP": "1797393600000000",
+                 "_SYSTEMD_UNIT": "fusion-client-backend.service", "PRIORITY": "6", "MESSAGE": None}
+        row = parse_journal_entry(entry, unit_apps())
+        self.assertIsNotNone(row)
+        self.assertEqual(row["level"], "warning")
+        self.assertEqual(row["message"], "message too large to read")

@@ -60,3 +60,23 @@ class ProbeTests(SimpleTestCase):
                 self.assertTrue(is_probe(method, path))
         self.assertFalse(is_probe("POST", "/api/auth/login/"))
         self.assertFalse(is_probe("GET", "/sysadmin/logs"))
+
+
+class MaskingSpeedTests(SimpleTestCase):
+    """Masking runs inside the apps' error path, so hostile input must not make it slow."""
+
+    def test_mask_text_is_fast_on_hostile_input(self):
+        import time
+        from api.logs.masking import mask_text
+        for hostile in ("a-" * 100000, "pass" * 50000, "eyJ-" * 50000, "token " * 30000,
+                        "x_password_y" * 15000, '"' * 200000):
+            started = time.perf_counter()
+            mask_text(hostile)
+            self.assertLess(time.perf_counter() - started, 0.5, hostile[:12])
+
+    def test_masking_still_finds_secrets_after_long_text(self):
+        from api.logs.masking import mask_text
+        out = mask_text("a-" * 5000 + " password=hunter2 X-Auth-Token: abc123 'secret_key': 's3'")
+        self.assertNotIn("hunter2", out)
+        self.assertNotIn("abc123", out)
+        self.assertNotIn("s3'", out)

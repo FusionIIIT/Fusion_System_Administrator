@@ -103,3 +103,69 @@ class IngestTests(TestCase):
         self.assertEqual(ingest_events([]), 0)
         self.assertEqual(ingest_requests([]), 0)
         self.assertEqual(ingest_events([None]), 0)
+
+
+class BadRowTests(TestCase):
+    databases = {"default", "system_db"}
+
+    def test_nul_characters_are_stripped(self):
+        rows = error_rows(1, message="bad \x00 date", traceback=traceback_text(exc="ValueError: '\x00'"))
+        ingest_events(rows)
+        event = LogEvent.objects.get()
+        self.assertNotIn("\x00", event.message)
+        self.assertNotIn("\x00", event.traceback)
+
+    def test_one_bad_row_is_skipped_not_fatal(self):
+        rows = error_rows(3)
+        rows[1]["status"] = "not-a-number"  # any row the database refuses
+        self.assertEqual(ingest_events(rows), 2)
+        self.assertEqual(LogEvent.objects.count(), 2)
+        self.assertEqual(LogIssue.objects.get().count, 2)
+
+    def test_one_bad_request_row_is_skipped_not_fatal(self):
+        rows = [r for r in (parse_nginx_line(line) for line in nginx_lines()) if r][:3]
+        rows[1]["status"] = "not-a-number"
+        self.assertEqual(ingest_requests(rows), 2)
+        self.assertEqual(RequestLog.objects.count(), 2)
+
+
+class DatabaseDownTests(TestCase):
+    databases = {"default", "system_db"}
+
+    def test_database_down_raises_so_nothing_is_skipped(self):
+        # Skipping would let the collector save its position past lines it never stored.
+        from unittest import mock
+        from django.db import OperationalError
+        with mock.patch("django.db.models.query.QuerySet.bulk_create", side_effect=OperationalError("down")):
+            with self.assertRaises(OperationalError):
+                ingest_events(error_rows(2))
+            with self.assertRaises(OperationalError):
+                ingest_requests([r for r in (parse_nginx_line(x) for x in nginx_lines()) if r][:2])
+
+
+class HandledErrorLinkTests(TestCase):
+    """A handled 500 writes the view's traceback line and Django's "Internal Server Error"
+    line for the same request; they are one error, not two."""
+    databases = {"default", "system_db"}
+
+    def test_server_error_line_joins_the_traceback_issue(self):
+        tb_row = error_rows(1, logger="applications.examination.api.views",
+                            message="submit_grades failed", request_id="req-1")[0]
+        plain = error_rows(1, start=1, message="Internal Server Error: /api/x/", request_id="req-1",
+                           traceback="", exc_type="", status=500)[0]
+        ingest_events([tb_row, plain])
+        issue = LogIssue.objects.get()
+        self.assertEqual(issue.count, 1)
+        self.assertEqual(LogEvent.objects.filter(issue=issue).count(), 2)
+
+    def test_server_error_line_in_a_later_batch_joins_too(self):
+        ingest_events(error_rows(1, message="submit_grades failed", request_id="req-2"))
+        ingest_events(error_rows(1, start=1, message="Internal Server Error: /api/x/", request_id="req-2",
+                                 traceback="", exc_type="", status=500))
+        self.assertEqual(LogIssue.objects.count(), 1)
+        self.assertEqual(LogIssue.objects.get().count, 1)
+
+    def test_unlogged_server_error_still_makes_its_own_issue(self):
+        ingest_events(error_rows(1, message="Internal Server Error: /api/y/", request_id="req-3",
+                                 traceback="", exc_type="", status=500))
+        self.assertEqual(LogIssue.objects.count(), 1)

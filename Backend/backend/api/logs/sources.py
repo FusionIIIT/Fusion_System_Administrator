@@ -58,7 +58,9 @@ class JournalSource:
         self.name = name
 
     def read(self, position):
-        argv = ["journalctl", "-o", "json", "--no-pager"]
+        # --all: without it, JSON output turns every field over 4096 bytes into null,
+        # and an app line carrying a traceback is usually larger than that.
+        argv = ["journalctl", "-o", "json", "--all", "--no-pager"]
         for unit in self.units:
             argv += ["-u", unit]
         cursor = (position or {}).get("cursor")
@@ -92,15 +94,29 @@ class NginxFileSource:
         self.name = name
 
     def _read_from(self, path, offset):
-        """Complete lines from ``offset``; a trailing partial line waits for the next read."""
+        """Complete lines from ``offset``; a trailing partial line waits for the next read.
+        Returns (lines, new offset, more): ``more`` is True when the read stopped at MAX_BYTES."""
         with open(path, "rb") as handle:
             handle.seek(offset)
             data = handle.read(self.MAX_BYTES)
+            more = len(data) == self.MAX_BYTES and bool(handle.read(1))
         end = data.rfind(b"\n")
         if end < 0:
-            return [], offset
+            return [], offset, more
         chunk = data[: end + 1].decode("utf-8", errors="replace")
-        return [ln.strip() for ln in chunk.splitlines() if ln.strip()], offset + end + 1
+        return [ln.strip() for ln in chunk.splitlines() if ln.strip()], offset + end + 1, more
+
+    def _drain_old(self, position):
+        """Read the rotated file (logrotate's .1) from where we stopped. Returns (lines, done)."""
+        old = self.path + ".1"
+        try:
+            if os.stat(old).st_ino != position["old_inode"]:
+                return [], True  # rotated again since; that file is gone from our reach
+            lines, offset, more = self._read_from(old, position.get("old_offset", 0))
+        except FileNotFoundError:
+            return [], True
+        position["old_offset"] = offset
+        return lines, not more
 
     def read(self, position):
         position = dict(position or {})
@@ -108,18 +124,20 @@ class NginxFileSource:
             stat = os.stat(self.path)
         except FileNotFoundError:
             return [], position
-        lines = []
         inode, offset = position.get("inode"), position.get("offset", 0)
         if inode is not None and inode != stat.st_ino:
-            # Rotated: finish the old file (logrotate's .1) before starting the new one.
-            old = self.path + ".1"
-            try:
-                if os.stat(old).st_ino == inode:
-                    lines, _ = self._read_from(old, offset)
-            except FileNotFoundError:
-                pass
-            offset = 0
+            # Rotated: remember where the old file stopped and finish it first,
+            # over as many polls as a large backlog needs.
+            position = {"inode": stat.st_ino, "offset": 0, "old_inode": inode, "old_offset": offset}
         elif stat.st_size < offset:
-            offset = 0  # truncated in place
-        new_lines, offset = self._read_from(self.path, offset)
-        return lines + new_lines, {"inode": stat.st_ino, "offset": offset}
+            position["offset"] = 0  # truncated in place
+        lines = []
+        if "old_inode" in position:
+            lines, done = self._drain_old(position)
+            if not done:
+                return lines, position
+            position.pop("old_inode")
+            position.pop("old_offset", None)
+        new_lines, new_offset, _more = self._read_from(self.path, position.get("offset", 0))
+        position.update(inode=stat.st_ino, offset=new_offset)
+        return lines + new_lines, position

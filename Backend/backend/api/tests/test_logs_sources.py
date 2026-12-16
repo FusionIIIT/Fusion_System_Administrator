@@ -32,7 +32,7 @@ class JournalSourceTests(SimpleTestCase):
         self.assertEqual([e["__CURSOR"] for e in entries], ["a", "b"])
         self.assertEqual(pos, {"cursor": "b"})
         self.assertIn("--since=-10min", runner.calls[0])
-        self.assertEqual(runner.calls[0][:4], ["journalctl", "-o", "json", "--no-pager"])
+        self.assertEqual(runner.calls[0][:5], ["journalctl", "-o", "json", "--all", "--no-pager"])
         self.assertEqual(runner.calls[0].count("-u"), 2)
         entries, pos = source.read(pos)
         self.assertIn("--after-cursor=b", runner.calls[1])
@@ -115,3 +115,41 @@ class NginxFileSourceTests(SimpleTestCase):
     def test_blank_lines_dropped(self):
         self.write("a\n\n  \nb\n")
         self.assertEqual(self.source.read({})[0], ["a", "b"])
+
+
+class JournalFieldSizeTests(SimpleTestCase):
+    def test_journal_argv_asks_for_full_fields(self):
+        # Without --all, journalctl's JSON output turns any field over 4096 bytes into null,
+        # and a line carrying a traceback is usually larger than that.
+        runner = FakeJournal([[]])
+        JournalSource(["u"], runner=runner).read({})
+        self.assertIn("--all", runner.calls[0])
+
+
+class NginxRotationBacklogTests(SimpleTestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.path = os.path.join(self.dir.name, "access.json.log")
+        self.source = NginxFileSource(self.path)
+        self.source.MAX_BYTES = 16  # a backlog much larger than one read
+
+    def tearDown(self):
+        self.dir.cleanup()
+
+    def test_rotation_with_backlog_larger_than_one_read_loses_nothing(self):
+        with open(self.path, "w") as f:
+            f.write("old0\n")
+        lines, pos = self.source.read({})
+        with open(self.path, "a") as f:
+            f.write("".join(f"old{i}\n" for i in range(1, 40)))
+        os.rename(self.path, self.path + ".1")
+        with open(self.path, "w") as f:
+            f.write("".join(f"new{i}\n" for i in range(10)))
+        seen = list(lines)
+        for _ in range(200):
+            lines, pos = self.source.read(pos)
+            if not lines:
+                break
+            seen += lines
+        expected = [f"old{i}" for i in range(40)] + [f"new{i}" for i in range(10)]
+        self.assertEqual(seen, expected)

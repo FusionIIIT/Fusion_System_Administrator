@@ -84,3 +84,25 @@ class ConsoleLoginLoggingTests(TestCase):
         self.assertEqual(logs.records[0].getMessage(), "console login ok")
         self.assertEqual(logs.records[0].username, "op1")
         self.assertEqual(logs.records[0].levelno, logging.INFO)
+
+
+class RequestContextTests(SimpleTestCase):
+    """A log call without `request=` inside a request still gets that request's fields."""
+
+    def test_records_inside_a_request_get_its_fields(self):
+        from django.conf import settings
+        from api.logs.jsonlog import RequestContextMiddleware
+
+        self.assertIn("api.logs.jsonlog.RequestContextMiddleware", settings.MIDDLEWARE)
+        fmt = JsonFormatter(app="sysadmin")
+        seen = {}
+
+        def view(request):
+            seen["inside"] = json.loads(fmt.format(_record()))
+            return "response"
+
+        request = RequestFactory().post("/api/backups/?token=s", HTTP_X_REQUEST_ID="rq-9")
+        self.assertEqual(RequestContextMiddleware(view)(request), "response")
+        self.assertEqual(seen["inside"]["path"], "/api/backups/?token=***")
+        self.assertEqual(seen["inside"]["request_id"], "rq-9")
+        self.assertNotIn("path", json.loads(fmt.format(_record())))  # cleared afterwards

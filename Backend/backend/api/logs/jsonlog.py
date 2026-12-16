@@ -3,6 +3,7 @@
 Every value that could carry a secret goes through api/logs/masking.py first.
 The formatter never raises: logging must not turn into a failed request.
 """
+import contextvars
 import datetime
 import json
 import logging
@@ -46,6 +47,25 @@ def _request_fields(request):
     }
 
 
+# The request being served, so a log call made without `request=` (for example
+# logger.exception("x failed") in a view) still carries its method, path, user, IP and id.
+_current_request = contextvars.ContextVar("log_request", default=None)
+
+
+class RequestContextMiddleware:
+    """Remember the current request for the JSON formatter. Listed first in MIDDLEWARE."""
+
+    def __init__(self, get_response):
+        self.get_response = get_response
+
+    def __call__(self, request):
+        token = _current_request.set(request)
+        try:
+            return self.get_response(request)
+        finally:
+            _current_request.reset(token)
+
+
 class JsonFormatter(logging.Formatter):
     def __init__(self, app="sysadmin", *args, **kwargs):
         super().__init__(*args, **kwargs)
@@ -67,10 +87,12 @@ class JsonFormatter(logging.Formatter):
             "ts": ts.isoformat(timespec="milliseconds").replace("+00:00", "Z"),
             "level": record.levelname.lower(),
             "logger": record.name,
-            "message": mask_text(record.getMessage())[:MAX_MESSAGE],
+            # Cut before masking as well as after: the masks are linear, but a huge
+            # message still costs time inside the request that logged it.
+            "message": mask_text(record.getMessage()[:MAX_MESSAGE + 200])[:MAX_MESSAGE],
             "app": self.app,
         }
-        request = getattr(record, "request", None)
+        request = getattr(record, "request", None) or _current_request.get()
         if request is not None:
             out.update(_request_fields(request))
             status = getattr(record, "status_code", None)
@@ -82,7 +104,7 @@ class JsonFormatter(logging.Formatter):
         if record.exc_info and record.exc_info[0] is not None:
             exc_type, exc_value, exc_tb = record.exc_info
             out["exc_type"] = getattr(exc_type, "__name__", str(exc_type))
-            out["exc_message"] = mask_text(str(exc_value))[:MAX_MESSAGE]
+            out["exc_message"] = mask_text(str(exc_value)[:MAX_MESSAGE + 200])[:MAX_MESSAGE]
             text = "".join(tb.format_exception(exc_type, exc_value, exc_tb))
-            out["traceback"] = mask_text(text)[-MAX_TRACEBACK:]
+            out["traceback"] = mask_text(text[-(MAX_TRACEBACK + 200):])[-MAX_TRACEBACK:]
         return json.dumps(out, ensure_ascii=False, default=str)

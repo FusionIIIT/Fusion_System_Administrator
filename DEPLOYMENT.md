@@ -158,8 +158,18 @@ days). Passwords, tokens and OTPs are masked before anything is stored.
    journal: `sudo systemctl cat fusion-client-backend` must not send stderr elsewhere
    (no `StandardError=` and no `--error-logfile` in its `override.conf`).
 2. **nginx**: apply `Backend/ops/nginx/logs-dashboard.conf` (it says where each part
-   goes), then `sudo nginx -t && sudo systemctl reload nginx`. Check that lines arrive:
-   `sudo tail -n 2 /var/log/nginx/fusion_access.json.log`.
+   goes). Before saving, check each location you add `proxy_set_header` to: if it had
+   none before, it was inheriting the server block's `Host` / `X-Forwarded-*` lines, and
+   adding one line stops that inheritance — copy those lines into the location too
+   (`nginx -t` does not catch this; Django would answer 400 to every request). Then:
+   ```bash
+   sudo cp /etc/nginx/sites-available/fusion ~/fusion.nginx.bak      # before editing
+   sudo nginx -t && sudo systemctl reload nginx
+   curl -s -o /dev/null -w '%{http_code}\n' https://fusion.iiitdmj.ac.in/api/auth/me     # not 400
+   curl -s -o /dev/null -w '%{http_code}\n' https://fusion.iiitdmj.ac.in/sysadmin/api/   # not 400
+   sudo tail -n 2 /var/log/nginx/fusion_access.json.log            # JSON lines arrive
+   ```
+   A 400 means a location lost its headers: restore `~/fusion.nginx.bak` and reload.
 3. **Install the collector service**:
    ```bash
    sudo cp Backend/ops/systemd/fusion-log-collector.service /etc/systemd/system/
