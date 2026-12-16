@@ -21,6 +21,7 @@ from dataclasses import dataclass, field
 
 from django.contrib.auth.hashers import make_password
 from django.db import router, transaction
+from django.utils import timezone
 
 from ..models import FacultyStatusChange
 from ..models.erp import (AuthUser, GlobalsDepartmentinfo, GlobalsDesignation, GlobalsExtrainfo,
@@ -336,7 +337,7 @@ def _apply_one(plan, operator, today):
             user = AuthUser.objects.create(
                 username=email.split("@")[0], password=make_password(None), first_name=first,
                 last_name=last, email=email, is_staff=plan.kind == "staff", is_superuser=False,
-                is_active=True, date_joined=datetime.datetime.now())
+                is_active=True, date_joined=timezone.now())
             title = TITLES.get(row["title"].strip().lower(), "")
             sex = row["gender"].strip().upper()[:1] or TITLE_SEX.get(title, "")
             extra = GlobalsExtrainfo.objects.create(
@@ -345,7 +346,7 @@ def _apply_one(plan, operator, today):
                 date_of_birth=datetime.date(1970, 1, 1), user_status="PRESENT", address="NA",
                 phone_no=_phone(row["phone"]) or 9999999999, user_type=plan.kind, about_me="NA",
                 department=_department(row["department"]) if plan.kind == "faculty" else None,
-                pf_no=row["pf_no"].strip() or None, date_modified=datetime.datetime.now())
+                pf_no=row["pf_no"].strip() or None, date_modified=timezone.now())
             PROFILE[plan.kind].objects.create(id=extra)
             if plan.designation[1]:
                 GlobalsHoldsdesignation.objects.create(
@@ -360,7 +361,7 @@ def _apply_one(plan, operator, today):
                 if "department" in plan.extra_updates:  # reported by name, stored by id
                     values["department"] = _department(row["department"])
                 GlobalsExtrainfo.objects.filter(pk=extra.pk).update(**values,
-                                                                    date_modified=datetime.datetime.now())
+                                                                    date_modified=timezone.now())
             if plan.user_updates:
                 AuthUser.objects.filter(pk=user.pk).update(
                     **{name: new for name, (_old, new) in plan.user_updates.items()})

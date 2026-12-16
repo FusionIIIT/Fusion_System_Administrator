@@ -5,6 +5,7 @@ import datetime
 import io
 import os
 import tempfile
+import warnings
 
 from django.core import mail
 from django.core.management import call_command
@@ -284,6 +285,27 @@ class ImportTests(TestCase):
         self.assertEqual(self.held(user), ["Assistant Professor"])
         self.assertEqual(svc.list_faculty()["results"][0]["status"], "IN_SERVICE")
         self.assertEqual(mail.outbox, [])
+
+    def test_created_account_times_are_timezone_aware(self):
+        # A naive datetime makes Django warn and, with TIME_ZONE != UTC, store a shifted time.
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            result = self.run_import([row(pf_no="195", name="Nisha Rao", email="nrao@iiitdmj.ac.in",
+                                          designation="Assistant Professor")], apply=True)
+        self.assertEqual([p.problem for p in result["failed"]], [])
+        user = AuthUser.objects.get(username="nrao")
+        self.assertIsNotNone(user.date_joined.tzinfo)
+        self.assertIsNotNone(self.extra(user).date_modified.tzinfo)
+
+    def test_updated_profile_time_is_timezone_aware(self):
+        prof = self.person(username="averma", designation="Assistant Professor")
+        with warnings.catch_warnings():
+            warnings.simplefilter("error", RuntimeWarning)
+            result = self.run_import([row(pf_no="41", name="Asha Verma", email="averma@iiitdmj.ac.in",
+                                          designation="Assistant Professor", phone="9425000001")],
+                                     apply=True)
+        self.assertEqual([p.problem for p in result["failed"]], [])
+        self.assertIsNotNone(self.extra(prof).date_modified.tzinfo)
 
     def test_missing_relieved_staff_is_created_with_login_cut(self):
         self.run_import([row(kind="staff", pf_no="1018", title="Mr.", name="Mohan Lal", gender="",
