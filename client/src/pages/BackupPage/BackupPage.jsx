@@ -859,6 +859,7 @@ const BackupPage = () => {
                           disabled={selectableIds.length === 0}
                         />
                       </Table.Th>
+                      <Table.Th w={60}>S.No.</Table.Th>
                       <Table.Th>Created at</Table.Th>
                       <Table.Th>Status</Table.Th>
                       <Table.Th>Size</Table.Th>
@@ -869,7 +870,7 @@ const BackupPage = () => {
                   <Table.Tbody>
                     {backups.length === 0 && (
                       <Table.Tr>
-                        <Table.Td colSpan={6}>
+                        <Table.Td colSpan={7}>
                           <Center py="xl">
                             <Text c="dimmed">
                               No backups yet. Click &quot;Make backup right now&quot; to create one.
@@ -878,7 +879,7 @@ const BackupPage = () => {
                         </Table.Td>
                       </Table.Tr>
                     )}
-                    {backups.map((b) => {
+                    {backups.map((b, i) => {
                       const { date, time, relative } = fmtDate(b.created_at);
                       // System database is backup-only; the backend rejects a
                       // restore of it, so hide the option here too.
@@ -897,6 +898,7 @@ const BackupPage = () => {
                               disabled={b.status === "in_progress"}
                             />
                           </Table.Td>
+                          <Table.Td>{i + 1}</Table.Td>
                           <Table.Td>
                             <Text size="sm" fw={500}>
                               {date} {time}

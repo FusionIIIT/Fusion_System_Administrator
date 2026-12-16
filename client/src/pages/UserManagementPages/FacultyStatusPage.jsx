@@ -109,6 +109,7 @@ const StatusForm = ({ faculty, options, onSaved, onClose }) => {
         <Table verticalSpacing="xs" fz="sm">
           <Table.Thead>
             <Table.Tr>
+              <Table.Th>S.No.</Table.Th>
               <Table.Th>Status</Table.Th>
               <Table.Th>From</Table.Th>
               <Table.Th>Remarks</Table.Th>
@@ -117,12 +118,13 @@ const StatusForm = ({ faculty, options, onSaved, onClose }) => {
             </Table.Tr>
           </Table.Thead>
           <Table.Tbody>
-            {history.map((h) => (
+            {history.map((h, i) => (
               <Table.Tr
                 key={h.id}
                 style={h.cancelled ? { textDecoration: "line-through", color: "var(--mantine-color-dimmed)" } : undefined}
                 title={h.cancelled ? "Cancelled before its date" : undefined}
               >
+                <Table.Td>{i + 1}</Table.Td>
                 <Table.Td>{h.status_label}{h.cancelled ? " (cancelled)" : ""}</Table.Td>
                 <Table.Td style={{ whiteSpace: "nowrap" }}>{showDate(h.effective_from)}</Table.Td>
                 <Table.Td>{h.remarks || "—"}</Table.Td>
@@ -263,6 +265,7 @@ const FacultyStatusPage = () => {
               <Table highlightOnHover verticalSpacing="sm" stickyHeader>
                 <Table.Thead style={{ background: "var(--mantine-color-gray-0)" }}>
                   <Table.Tr>
+                    <Table.Th w={60}>S.No.</Table.Th>
                     <Table.Th>Username</Table.Th>
                     <Table.Th>Name</Table.Th>
                     <Table.Th>Department</Table.Th>
@@ -273,8 +276,9 @@ const FacultyStatusPage = () => {
                   </Table.Tr>
                 </Table.Thead>
                 <Table.Tbody>
-                  {paged.map((r) => (
+                  {paged.map((r, i) => (
                     <Table.Tr key={r.username} onClick={() => setEditing(r)} style={{ cursor: "pointer" }}>
+                      <Table.Td>{(currentPage - 1) * PAGE_SIZE + i + 1}</Table.Td>
                       <Table.Td>{r.username}</Table.Td>
                       <Table.Td>{r.full_name}</Table.Td>
                       <Table.Td>{r.department || "—"}</Table.Td>

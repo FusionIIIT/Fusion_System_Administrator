@@ -24,6 +24,7 @@ const BatchTable = ({ batches, onView, onDelete }) => {
       <Table highlightOnHover verticalSpacing="md" horizontalSpacing="md">
         <Table.Thead style={{ background: "var(--mantine-color-gray-0)" }}>
           <Table.Tr>
+            <Table.Th w={60}>S.No.</Table.Th>
             <Table.Th>Batch</Table.Th>
             <Table.Th>Discipline</Table.Th>
             <Table.Th>Year</Table.Th>
@@ -33,12 +34,13 @@ const BatchTable = ({ batches, onView, onDelete }) => {
           </Table.Tr>
         </Table.Thead>
         <Table.Tbody>
-          {batches.map((batch) => {
+          {batches.map((batch, i) => {
             const total = batch.total_seats || 0;
             const filled = batch.filled_seats || 0;
             const pct = total ? Math.min(100, Math.round((filled / total) * 100)) : 0;
             return (
               <Table.Tr key={batch.batch_id}>
+                <Table.Td>{i + 1}</Table.Td>
                 <Table.Td>
                   <Text fw={600}>{batch.name}</Text>
                 </Table.Td>

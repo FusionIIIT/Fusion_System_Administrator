@@ -192,6 +192,7 @@ const RoleHistoryPage = () => {
               <Table highlightOnHover verticalSpacing="sm" stickyHeader>
                 <Table.Thead style={{ background: "var(--mantine-color-gray-0)" }}>
                   <Table.Tr>
+                    <Table.Th w={60}>S.No.</Table.Th>
                     <Table.Th>Person</Table.Th>
                     <Table.Th>Role</Table.Th>
                     <Table.Th>Assigned on</Table.Th>
@@ -204,6 +205,7 @@ const RoleHistoryPage = () => {
                 <Table.Tbody>
                   {paged.map((r, index) => (
                     <Table.Tr key={`${r.username}-${r.role}-${r.assigned_at}-${r.removed_at}-${index}`}>
+                      <Table.Td>{(currentPage - 1) * PAGE_SIZE + index + 1}</Table.Td>
                       <Table.Td>
                         <Text size="sm">{r.full_name}</Text>
                         <Text size="xs" c="dimmed">
