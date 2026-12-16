@@ -19,6 +19,7 @@ import IssueDrawer from "./IssueDrawer";
 import RequestsTab from "./RequestsTab";
 import SecurityTab from "./SecurityTab";
 import ActivityTab from "./ActivityTab";
+import UserActivityTab from "./UserActivityTab";
 import LiveTail from "./LiveTail";
 import { APP_LABELS, errorMessage, ist } from "./format";
 
@@ -125,7 +126,7 @@ const LogsPage = () => {
 
   return (
     <Container size="xl" py="md">
-      <PageHeader title="Logs" subtitle="Errors, requests, logins and admin actions in Fusion and the System Admin. Times are IST." />
+      <PageHeader title="Logs" subtitle="Errors, requests, who logged in and what they changed, in Fusion and the System Admin. Times are IST." />
       <HealthStrip tick={tick} />
       <Toolbar f={f} searchRef={searchRef} autoRefresh={autoRefresh} setAutoRefresh={setAutoRefresh} />
       <KpiTiles kpis={overview?.kpis} onOpen={(go) => update(go)} />
@@ -133,6 +134,7 @@ const LogsPage = () => {
       <Tabs value={filters.tab} onChange={(tab) => setFilter("tab", tab)} keepMounted={false}>
         <Tabs.List mb="md">
           <Tabs.Tab value="errors">Errors</Tabs.Tab>
+          <Tabs.Tab value="people">User activity</Tabs.Tab>
           <Tabs.Tab value="requests">Requests</Tabs.Tab>
           <Tabs.Tab value="security">Security</Tabs.Tab>
           <Tabs.Tab value="activity">Admin activity</Tabs.Tab>
@@ -142,6 +144,7 @@ const LogsPage = () => {
           <ErrorsTab f={f} version={version} fusionLoggingSeen={fusionLoggingSeen}
             onOpenIssue={(id) => setFilter("issue", String(id))} />
         </Tabs.Panel>
+        <Tabs.Panel value="people"><UserActivityTab f={f} version={version} /></Tabs.Panel>
         <Tabs.Panel value="requests"><RequestsTab f={f} version={version} /></Tabs.Panel>
         <Tabs.Panel value="security"><SecurityTab f={f} version={version} /></Tabs.Panel>
         <Tabs.Panel value="activity"><ActivityTab f={f} version={version} /></Tabs.Panel>

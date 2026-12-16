@@ -2,6 +2,7 @@
 from django.test import SimpleTestCase
 
 from ..logs.actions import describe
+from ..logs.audit_queries import audit_value
 
 
 class DescribeTests(SimpleTestCase):
@@ -30,3 +31,14 @@ class DescribeTests(SimpleTestCase):
 
     def test_empty_path(self):
         self.assertEqual(describe("POST", ""), {"module": "Account", "action": "", "subject": ""})
+
+
+class AuditValueTests(SimpleTestCase):
+    def test_masked_values_read_as_on_the_page(self):
+        self.assertEqual(audit_value("***"), "hidden")
+        self.assertEqual(audit_value({"last4": "9012", "sha256": "x"}), "••••9012")
+        self.assertEqual(audit_value({"changed": True, "bytes": 48213, "sha256": "y"}), "file changed (48213 bytes)")
+        self.assertEqual(audit_value({"truncated": True, "bytes": 9000, "sha256": "z"}), "long text changed (9000 chars)")
+        self.assertEqual(audit_value(None), "empty")
+        self.assertEqual(audit_value(True), "yes")
+        self.assertEqual(audit_value("B"), "B")

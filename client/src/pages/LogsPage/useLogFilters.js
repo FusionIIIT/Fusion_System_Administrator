@@ -20,6 +20,15 @@ export const FILTER_LABELS = {
   user: "User",
   path_pattern: "Page",
   method: "Method",
+  // User activity tab
+  user_type: "Type",
+  role: "Role",
+  ukind: "What",
+  result: "Result",
+  module: "Module",
+  source: "Source",
+  tbl: "Table",
+  pk: "Record",
 };
 
 const useLogFilters = () => {

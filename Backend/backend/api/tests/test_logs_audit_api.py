@@ -77,6 +77,8 @@ class AuditApiTests(APITestCase):
                           upload["subject"], upload["result"], upload["changes_count"]),
                          ("Asha Rao", "faculty", "Examination", "Upload grades", "CS3011", "ok", 1))
         self.assertEqual(data["summary"], {"active_users": 2, "logins": 1, "changes": 3, "refused": 2})
+        self.assertEqual((upload["method"], upload["path"]),
+                         ("POST", "/examination/api/upload_grades_prof/?course=CS3011"))
 
     def test_filters(self):
         def users(**p):

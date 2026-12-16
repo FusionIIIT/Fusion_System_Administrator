@@ -42,3 +42,23 @@ export const statusColor = (status) => {
 };
 
 export const errorMessage = (error, fallback) => error?.response?.data?.message || fallback;
+
+// A value from the data-change audit. Sensitive columns arrive masked by the database trigger.
+export const auditValue = (value) => {
+  if (value === null || value === undefined) return "empty";
+  if (value === "***") return "hidden";
+  if (typeof value === "boolean") return value ? "yes" : "no";
+  if (typeof value === "object") {
+    if (value.last4 !== undefined) return `••••${value.last4}`;
+    if (value.changed) return `file changed (${Number(value.bytes || 0).toLocaleString("en-IN")} bytes)`;
+    if (value.truncated) return `long text changed (${Number(value.bytes || 0).toLocaleString("en-IN")} chars)`;
+    return JSON.stringify(value);
+  }
+  const text = String(value);
+  return text === "" ? "empty" : text;
+};
+
+export const RESULT_COLORS = { ok: "green", refused: "orange", error: "red" };
+export const USER_TYPE_COLORS = { student: "cyan", faculty: "indigo", staff: "grape" };
+export const SOURCE_COLORS = { website: "blue", sysadmin: "teal", script: "violet", outside: "red" };
+export const SOURCE_LABELS = { website: "Website", sysadmin: "System Admin", script: "Script", outside: "Outside the website" };

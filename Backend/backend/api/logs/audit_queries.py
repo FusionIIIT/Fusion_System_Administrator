@@ -137,7 +137,7 @@ def action_rows(rows):
             desc = describe(r.method, r.path, r.app)
         out.append({"id": r.id, "ts": r.ts.isoformat(), "app": r.app, "user": r.user, "name": name,
                     "user_type": user_type, "role": r.role, "role_verified": r.role_verified,
-                    "kind": r.kind, **desc, "status": r.status, "result": _result(r), "ip": r.ip,
+                    "kind": r.kind, **desc, "method": r.method, "path": r.path, "status": r.status, "result": _result(r), "ip": r.ip,
                     "request_id": r.request_id, "changes_count": counts.get(r.request_id, 0) if r.request_id else 0})
     return out
 
@@ -234,6 +234,25 @@ def record_history(params):
     return AuditChange.objects.using(DB).filter(tbl=tbl, record_pk=pk).order_by("at", "id")
 
 
+def audit_value(value):
+    """A stored value in words, the same way the page shows it (sensitive columns arrive masked)."""
+    if value is None:
+        return "empty"
+    if value == "***":
+        return "hidden"
+    if isinstance(value, bool):
+        return "yes" if value else "no"
+    if isinstance(value, dict):
+        if "last4" in value:
+            return f"••••{value['last4']}"
+        if value.get("changed"):
+            return f"file changed ({value.get('bytes', 0)} bytes)"
+        if value.get("truncated"):
+            return f"long text changed ({value.get('bytes', 0)} chars)"
+    text = str(value)
+    return text if text else "empty"
+
+
 def _side(change, i):
     return change[i] if isinstance(change, list) and len(change) == 2 else None
 
@@ -269,7 +288,7 @@ def change_rows(rows):
         out.append({
             "id": r.id, "ts": r.at.isoformat(), "tbl": r.tbl, "label": label, "op": r.op, "record_pk": r.record_pk,
             "record": records.get((r.tbl, r.record_pk), r.record_pk or ""), "changes": fields,
-            "changes_text": "; ".join(f"{c['label']}: {c['old']} → {c['new']}" for c in fields),
+            "changes_text": "; ".join(f"{c['label']}: {audit_value(c['old'])} → {audit_value(c['new'])}" for c in fields),
             "actor": r.actor or "", "role": r.role or "", "role_verified": r.role_verified,
             "source": source_of(r.app), "source_text": source_text(r), "db_user": r.db_user,
             "client_addr": r.client_addr or "", "request_id": r.request_id or "",

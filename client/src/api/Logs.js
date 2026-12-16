@@ -15,6 +15,13 @@ export const fetchSecurity = (params) => get("/logs/security/", params);
 export const fetchActivity = (params) => get("/logs/activity/", params);
 export const fetchTail = (params) => get("/logs/tail/", params);
 
+// User activity tab: logins and writes per person, and the data each write changed.
+export const fetchUserActivity = (params) => get("/logs/activity-users/", params);
+export const fetchPerson = (params) => get("/logs/activity-person/", params);
+export const fetchChanges = (params) => get("/logs/changes/", params);
+export const fetchRecordHistory = (tbl, pk) => get("/logs/record-history/", { tbl, pk });
+export const fetchAuditHealth = () => get("/logs/audit-health/");
+
 export const setIssueStatus = async (id, status) =>
   (await axiosInstance.post(`/logs/issues/${id}/status/`, { status })).data;
 

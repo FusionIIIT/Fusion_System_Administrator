@@ -527,7 +527,7 @@ def _snapshot_dict(s):
         "disk_total_bytes": s.disk_total_bytes, "erp_db_bytes": s.erp_db_bytes,
         "system_db_bytes": s.system_db_bytes, "sysadmin_backup_at": _iso(s.sysadmin_backup_at),
         "sysadmin_backup_ok": s.sysadmin_backup_ok, "nightly_backup_at": _iso(s.nightly_backup_at),
-        "nightly_backup_state": s.nightly_backup_state,
+        "nightly_backup_state": s.nightly_backup_state, "audit": s.audit or {},
     }
 
 

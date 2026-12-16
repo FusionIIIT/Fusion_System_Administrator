@@ -271,6 +271,10 @@ class TailAndHealthTests(LogsApiBase):
         self.assertEqual(data["latest"]["units"], {"fusion-sysadmin.service": "failed"})
         self.assertEqual([s["state"] for s in data["timeline"]["fusion-sysadmin.service"]], ["active", "failed"])
 
+    def test_health_carries_audit_state(self):
+        HealthSnapshot.objects.create(ts=self.now, units={}, audit={"warn": ["Disk free under 5 GB"]})
+        self.assertEqual(self.get("logs-health").json()["latest"]["audit"], {"warn": ["Disk free under 5 GB"]})
+
 
 class RobustnessTests(LogsApiBase):
     def test_empty_store_and_clamps(self):
