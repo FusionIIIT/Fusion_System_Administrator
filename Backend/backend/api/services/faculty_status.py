@@ -14,13 +14,14 @@ from django.db import transaction
 from django.utils import timezone
 
 from ..models import STATUS_CHOICES, ArchiveLog, AuthUser, FacultyStatusChange, GlobalsExtrainfo, GlobalsFaculty
-from .archive import ACTIVE_STATUS, ServiceError
+from .archive import ACTIVE_STATUS, ServiceError, _is_archived
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_STATUS = "IN_SERVICE"
 OTHER = "OTHER"
 KEEPS_LOGIN = frozenset({"IN_SERVICE", "ON_LIEN"})
+NOT_RECORDED = "NOT_RECORDED"
 CUT_STATUS = "ARCHIVED"
 IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
 LABELS = dict(STATUS_CHOICES)
@@ -51,20 +52,61 @@ def _full_name(user):
     return f"{user.first_name} {user.last_name}".strip() or user.username
 
 
-def _row(faculty, change):
+def _newest_key(change):
+    return (change.effective_from, change.created_at, change.id)
+
+
+def status_fields(user, extra, changes, today):
+    """Status, login and the next upcoming change for one faculty member.
+
+    ``changes`` are all of that person's recorded changes, any order."""
+    live = [c for c in changes if c.cancelled_at is None]
+    due = [c for c in live if c.effective_from <= today]
+    ahead = [c for c in live if c.effective_from > today and c.applied_at is None]
+    current = max(due, key=_newest_key) if due else None
+    upcoming = min(ahead, key=_newest_key) if ahead else None
+    can_login = not _is_archived(user, extra)
+    if current:
+        status, label = current.status, _label(current)
+    elif can_login:
+        status, label = DEFAULT_STATUS, LABELS[DEFAULT_STATUS]
+    else:
+        status, label = NOT_RECORDED, "Status not recorded"
+    return {
+        "status": status,
+        "status_label": label,
+        "other_text": current.other_text if current else "",
+        "effective_from": current.effective_from.isoformat() if current else None,
+        "changed_by": current.changed_by if current else "",
+        "changed_at": current.created_at.isoformat() if current else None,
+        "upcoming": {
+            "id": upcoming.id,
+            "status": upcoming.status,
+            "status_label": _label(upcoming),
+            "effective_from": upcoming.effective_from.isoformat(),
+        } if upcoming else None,
+        "can_login": can_login,
+        "erp_status": extra.user_status or "",
+    }
+
+
+def changes_by_username(usernames):
+    grouped = {}
+    for change in FacultyStatusChange.objects.filter(username__in=usernames):
+        grouped.setdefault(change.username, []).append(change)
+    return grouped
+
+
+def _row(faculty, changes, today):
     extra = faculty.id
     user = extra.user
-    return {
+    row = {
         "username": user.username,
         "full_name": _full_name(user),
         "department": extra.department.name if extra.department else "",
-        "status": change.status if change else DEFAULT_STATUS,
-        "status_label": _label(change) if change else LABELS[DEFAULT_STATUS],
-        "other_text": change.other_text if change else "",
-        "effective_from": change.effective_from.isoformat() if change else None,
-        "changed_by": change.changed_by if change else "",
-        "changed_at": change.created_at.isoformat() if change else None,
     }
+    row.update(status_fields(user, extra, changes, today))
+    return row
 
 
 def _change_row(change):
@@ -77,6 +119,7 @@ def _change_row(change):
         "remarks": change.remarks,
         "changed_by": change.changed_by,
         "changed_at": change.created_at.isoformat(),
+        "cancelled": change.cancelled_at is not None,
     }
 
 
@@ -87,21 +130,15 @@ def _due(today):
 _NEWEST = ("-effective_from", "-created_at", "-id")
 
 
-def _latest_by_username(usernames, today=None):
-    latest = {}
-    for change in _due(today or today_ist()).filter(username__in=usernames).order_by(*_NEWEST):
-        latest.setdefault(change.username, change)
-    return latest
-
-
 def _current(username, today):
     return _due(today).filter(username=username).order_by(*_NEWEST).first()
 
 
 def list_faculty():
     faculty = list(GlobalsFaculty.objects.select_related("id", "id__user", "id__department"))
-    latest = _latest_by_username([f.id.user.username for f in faculty], today_ist())
-    rows = [_row(f, latest.get(f.id.user.username)) for f in faculty]
+    today = today_ist()
+    grouped = changes_by_username([f.id.user.username for f in faculty])
+    rows = [_row(f, grouped.get(f.id.user.username, []), today) for f in faculty]
     rows.sort(key=lambda r: (r["full_name"].lower(), r["username"]))
     return {"success": True, "results": rows, "count": len(rows), "options": status_options()}
 
@@ -228,13 +265,15 @@ def set_status(username, status, other_text, effective_from, remarks, operator, 
 
     with transaction.atomic(using="system_db"), transaction.atomic(using="default"):
         change, deciding = _record(faculty, status, other_text, when, remarks, operator, today)
-    faculty.id.user.refresh_from_db()
+    user.refresh_from_db()
+    faculty.id.refresh_from_db()
     deciding_status = (deciding or change).status
+    changes = list(FacultyStatusChange.objects.filter(username=user.username))
     return {
         "success": True,
         "message": f"{_full_name(user)} marked {_label(change)} from {_show(when)}."
         + _login_note(change.status, when, today),
-        "row": _row(faculty, _current(user.username, today)),
+        "row": _row(faculty, changes, today),
         "scheduled": when > today,
         "login": "kept" if deciding_status in KEEPS_LOGIN else "cut",
     }
@@ -295,6 +334,10 @@ def restore(usernames, operator, today=None):
 def cancel_upcoming(change_id, operator, today=None):
     """Cancel a change whose date has not come yet. It stays in the history."""
     today = today or today_ist()
+    try:
+        change_id = int(change_id)
+    except (TypeError, ValueError):
+        raise _bad("Choose a change to cancel.")
     change = FacultyStatusChange.objects.filter(pk=change_id).first()
     if change is None:
         raise ServiceError({"success": False, "message": "No such status change."}, status=404)

@@ -164,6 +164,36 @@ class FacultyStatusApiTests(APITestCase):
         self.login(staff=True)
         self.assertEqual(self.client.get(reverse("faculty-status-history")).status_code, 400)
 
+    def test_change_restore_cancel_endpoints(self):
+        self.login(staff=True)
+        today = svc.today_ist()
+        response = self.client.post(reverse("faculty-status-change"), {
+            "usernames": [self.prof.username], "status": "RETIRED", "other_text": "",
+            "effective_from": svc.today_ist().isoformat(), "remarks": ""}, format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertFalse(AuthUser.objects.get(pk=self.prof.pk).is_active)
+        response = self.client.post(reverse("faculty-status-restore"), {"usernames": [self.prof.username]},
+                                    format="json")
+        self.assertEqual(response.status_code, 200)
+        self.assertTrue(AuthUser.objects.get(pk=self.prof.pk).is_active)
+        later = (today + datetime.timedelta(days=30)).isoformat()
+        self.client.post(reverse("faculty-status-change"), {
+            "usernames": [self.prof.username], "status": "RETIRED", "effective_from": later}, format="json")
+        upcoming = FacultyStatusChange.objects.get(effective_from=later)
+        response = self.client.post(reverse("faculty-status-cancel"), {"id": upcoming.id}, format="json")
+        self.assertEqual(response.status_code, 200)
+        upcoming.refresh_from_db()
+        self.assertEqual(upcoming.cancelled_by, "operator")
+
+    def test_non_staff_cannot_change_restore_or_cancel(self):
+        self.login(staff=False)
+        for name, body in (("faculty-status-change", {"usernames": [self.prof.username], "status": "RETIRED",
+                                                      "effective_from": "2026-12-16"}),
+                           ("faculty-status-restore", {"usernames": [self.prof.username]}),
+                           ("faculty-status-cancel", {"id": 1})):
+            self.assertEqual(self.client.post(reverse(name), body, format="json").status_code, 403, name)
+        self.assertTrue(AuthUser.objects.get(pk=self.prof.pk).is_active)
+
 
 TODAY = datetime.date(2026, 12, 16)
 
@@ -241,6 +271,48 @@ class StatusRuleTests(TestCase):
         self.assertEqual(svc.today_ist(evening_utc), datetime.date(2026, 12, 16))
 
 
+class ListTests(TestCase):
+    databases = {"default", "system_db"}
+
+    def setUp(self):
+        factory = ErpFactory(seed=9)
+        self.prof = make_faculty(factory).username
+        self.other = make_faculty(factory, department="ECE").username
+
+    def row(self, username):
+        return next(r for r in svc.list_faculty()["results"] if r["username"] == username)
+
+    def test_list_includes_login_cut_with_upcoming(self):
+        today = svc.today_ist()
+        later = today + datetime.timedelta(days=15)
+        svc.change_status([self.prof], "RETIRED", "", today.isoformat(), "", "op")
+        svc.change_status([self.other], "RESIGNED", "", later.isoformat(), "", "op")
+        prof, other = self.row(self.prof), self.row(self.other)
+        self.assertEqual((prof["status"], prof["can_login"], prof["erp_status"]), ("RETIRED", False, "ARCHIVED"))
+        self.assertIsNone(prof["upcoming"])
+        self.assertEqual((other["status"], other["can_login"]), ("IN_SERVICE", True))
+        upcoming = other["upcoming"]
+        self.assertEqual((upcoming["status"], upcoming["status_label"], upcoming["effective_from"]),
+                         ("RESIGNED", "Resigned", later.isoformat()))
+        self.assertEqual(upcoming["id"], FacultyStatusChange.objects.get(username=self.other).id)
+
+    def test_cancelled_upcoming_not_shown_and_marked_in_history(self):
+        later = svc.today_ist() + datetime.timedelta(days=3)
+        svc.change_status([self.prof], "RETIRED", "", later.isoformat(), "", "op")
+        change = FacultyStatusChange.objects.get()
+        svc.cancel_upcoming(change.id, "op")
+        self.assertIsNone(self.row(self.prof)["upcoming"])
+        self.assertEqual([h["cancelled"] for h in svc.history(self.prof)["results"]], [True])
+
+    def test_login_cut_without_status_is_not_recorded(self):
+        user = AuthUser.objects.get(username=self.prof)
+        GlobalsExtrainfo.objects.filter(user=user).update(user_status="ALUMNI")
+        AuthUser.objects.filter(pk=user.pk).update(is_active=False)
+        row = self.row(self.prof)
+        self.assertEqual((row["status"], row["status_label"], row["can_login"], row["erp_status"]),
+                         ("NOT_RECORDED", "Status not recorded", False, "ALUMNI"))
+
+
 class ApplyDueTests(TestCase):
     databases = {"default", "system_db"}
 
@@ -307,6 +379,10 @@ class ApplyDueTests(TestCase):
         with self.assertRaises(ServiceError) as ctx:
             svc.cancel_upcoming(999999, "op", today=TODAY)
         self.assertEqual(ctx.exception.status, 404)
+        for bad in (None, "", "abc"):
+            with self.assertRaises(ServiceError) as ctx:
+                svc.cancel_upcoming(bad, "op", today=TODAY)
+            self.assertEqual(ctx.exception.status, 400)
 
 
 class FacultyStatusJobTests(TestCase):

@@ -50,7 +50,7 @@ def _serialize_student(student):
     }
 
 
-def _serialize_faculty(faculty):
+def _serialize_faculty(faculty, changes=(), today=None):
     extra = faculty.id
     user = extra.user
     return {
@@ -63,6 +63,7 @@ def _serialize_faculty(faculty):
         "user_status": extra.user_status,
         "is_active": user.is_active,
         "archived": _is_archived(user, extra),
+        **(faculty_status.status_fields(user, extra, changes, today) if today else {}),
     }
 
 
@@ -89,7 +90,10 @@ def list_people(user_type, archived=False, filters=None):
             qs = qs.filter(
                 id__user__holds_designations__designation__name__iexact=filters["designation"]
             ).distinct()
-        rows = [_serialize_faculty(f) for f in qs]
+        faculty = list(qs)
+        today = faculty_status.today_ist()
+        grouped = faculty_status.changes_by_username([f.id.user.username for f in faculty])
+        rows = [_serialize_faculty(f, grouped.get(f.id.user.username, []), today) for f in faculty]
     else:
         qs = (
             Student.objects.select_related("id", "id__user", "id__department", "batch_id", "batch_id__discipline")
@@ -157,6 +161,9 @@ def archive_users(usernames, user_type, action, operator=""):
     if user_type not in ("student", "faculty"):
         raise ServiceError({"success": False, "message": "Invalid user type."})
 
+    if user_type == "faculty":
+        raise ServiceError({"success": False, "message": "Use Change status for faculty."})
+
     new_status = STATUS_FOR_ACTION[action]
     # Student alumni keep their login: Fusion shows them a read-only Alumni
     # page and refuses any change to their records. That lock covers students
@@ -183,6 +190,10 @@ def restore_users(usernames, user_type, operator=""):
     if user_type not in ("student", "faculty"):
         raise ServiceError({"success": False, "message": "Invalid user type."})
 
+    if user_type == "faculty":
+        # Restoring faculty means In Service from today: recorded like any status change.
+        return faculty_status.restore(usernames, operator)
+
     done, failed, skipped = _apply(usernames, user_type, "restore", ACTIVE_STATUS, active=True, operator=operator)
     return {
         "success": True,
@@ -192,3 +203,6 @@ def restore_users(usernames, user_type, operator=""):
         "message": f"{len(done)} {user_type}(s) restored and reactivated." + (f" {len(failed)} not found." if failed else "")
         + _skipped_note(skipped, restoring=True),
     }
+
+
+from . import faculty_status  # noqa: E402  (faculty_status imports this module)
