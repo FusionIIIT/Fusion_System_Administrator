@@ -149,6 +149,7 @@ class ImportTests(TestCase):
                                           type="administrative", basic=False)
         flags = {f.name: False for f in GlobalsModuleaccess._meta.fields
                  if f.get_internal_type() == "BooleanField"}
+        flags["examinations"] = True  # an access role opens at least one module
         GlobalsModuleaccess.objects.create(designation="Deputy Registrar", **flags)
         clerk = self.person(kind="staff", username="dreg")
         result = self.run_import([row(kind="staff", pf_no="900", name="Asha Verma", email="dreg@iiitdmj.ac.in",
@@ -162,6 +163,7 @@ class ImportTests(TestCase):
                                           type="administrative", basic=False)
         flags = {f.name: False for f in GlobalsModuleaccess._meta.fields
                  if f.get_internal_type() == "BooleanField"}
+        flags["examinations"] = True  # an access role opens at least one module
         GlobalsModuleaccess.objects.create(designation="Deputy Registrar", **flags)
         self.run_import([row(kind="staff", pf_no="901", title="Mr.", name="Raj Kumar", gender="", department="",
                              email="rkumar@iiitdmj.ac.in", designation="Deputy Registrar")], apply=True)
@@ -229,6 +231,25 @@ class ImportTests(TestCase):
         self.run_import([row(pf_no="194", title="", name="Ravi Mishra", gender="m",
                              email="rmishra@iiitdmj.ac.in")], apply=True)
         self.assertEqual(GlobalsExtrainfo.objects.get(id="rmishra").title, "Mr.")
+
+    def test_designation_with_no_module_switched_on_is_assigned(self):
+        flags = {f.name: False for f in GlobalsModuleaccess._meta.fields
+                 if f.get_internal_type() == "BooleanField"}
+        GlobalsDesignation.objects.create(name="Driver", full_name="Driver", type="administrative", basic=False)
+        GlobalsModuleaccess.objects.create(designation="Driver", **flags)
+        clerk = self.person(kind="staff", username="drv1")
+        self.run_import([row(kind="staff", pf_no="901", name="Asha Verma", email="drv1@iiitdmj.ac.in",
+                             designation="Driver", gender="", department="")], apply=True)
+        self.assertEqual(self.held(clerk), ["Driver"])
+
+    def test_title_that_flips_gender_is_reported_not_changed(self):
+        clerk = self.person(kind="staff", username="ppatel")
+        GlobalsExtrainfo.objects.filter(user_id=clerk.id).update(title="Mrs.", sex="F")
+        result = self.run_import([row(kind="staff", pf_no="902", title="Mr.", name="Asha Verma",
+                                      email="ppatel@iiitdmj.ac.in", designation="Clerk", gender="",
+                                      department="")], apply=True)
+        self.assertEqual(self.extra(clerk).title, "Mrs.")
+        self.assertIn("title Mr. in the list does not match", result["report"])
 
     # -- status -----------------------------------------------------------------
     def test_status_from_the_list_is_recorded_and_cuts_login(self):
