@@ -5,7 +5,7 @@ from ..models import AuditChange, UserAction
 from ..models.erp import AuthUser, GlobalsExtrainfo, GlobalsHoldsdesignation, StudentGrade
 from .actions import KIND_ACTIONS, MODULES, SYSTEM_ADMIN, describe, module_of
 from .audit_source import audit_health  # noqa: F401  (re-exported for the view)
-from .queries import BadParams
+from .queries import BadParams, _values, any_of
 
 DB = "system_db"
 KINDS = ("login", "login_failed", "logout", "write")
@@ -88,12 +88,12 @@ def _usernames_of_type(user_type):
 def actions(f, params):
     qs = UserAction.objects.using(DB).filter(ts__gte=f.frm, ts__lt=f.to, app__in=f.apps)
     if f.user:
-        qs = qs.filter(user__iexact=f.user)
+        qs = qs.filter(any_of("user", f.user, "iexact"))
     if f.ip:
-        qs = qs.filter(ip=f.ip)
-    role = (params.get("role") or "").strip()
-    if role:
-        qs = qs.filter(role=role)
+        qs = qs.filter(ip__in=f.ip)
+    roles = _values(params.get("role"))
+    if roles:
+        qs = qs.filter(role__in=roles)
     kind = (params.get("kind") or "").strip()
     if kind:
         if kind not in KINDS:
@@ -213,10 +213,13 @@ def source_text(row):
 def changes(f, params):
     qs = AuditChange.objects.using(DB).filter(at__gte=f.frm, at__lt=f.to)
     for param, field in (("tbl", "tbl"), ("pk", "record_pk"), ("request_id", "request_id"),
-                         ("db_user", "db_user"), ("actor", "actor")):
+                         ("db_user", "db_user")):
         value = (params.get(param) or "").strip()
         if value:
             qs = qs.filter(**{field: value})
+    actors = _values(params.get("actor"))
+    if actors:
+        qs = qs.filter(actor__in=actors)
     source = (params.get("source") or "").strip()
     if source:
         if source not in SOURCES:

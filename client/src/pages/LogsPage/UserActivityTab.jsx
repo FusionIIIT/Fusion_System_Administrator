@@ -168,12 +168,13 @@ const UserActivityTab = ({ f, version }) => {
   const [roleOptions, setRoleOptions] = useState([]);
 
   useEffect(() => {
-    if ((filters.role || "") !== debouncedRole) update({ role: debouncedRole, upage: null });
+    if ((filters.role || "") !== debouncedRole) update({ role: debouncedRole });
   }, [debouncedRole, filters.role, update]);
   useEffect(() => setRole(filters.role || ""), [filters.role]);
 
-  // Any filter change goes back to page 1.
-  const filter = (key, value) => update({ [key]: value, upage: null, cpage: null });
+  // Replaces a single-choice filter (any filter change goes back to page 1, see useLogFilters).
+  const filter = (key, value) => update({ [key]: value });
+  const singlePerson = filters.user && !filters.user.includes(",");
 
   const params = useMemo(() => {
     if (view === "changes") {
@@ -250,7 +251,7 @@ const UserActivityTab = ({ f, version }) => {
         <Button size="xs" variant="default" leftSection={<FaDownload />} onClick={csv} ml="auto">CSV</Button>
       </Group>
 
-      {view === "actions" && filters.user && (
+      {view === "actions" && singlePerson && (
         <PersonCard user={filters.user} params={window} version={version} onFilter={setFilter} onClose={() => filter("user", null)} />
       )}
       {view === "actions" && (
@@ -280,7 +281,7 @@ const UserActivityTab = ({ f, version }) => {
           ) : view === "changes" ? (
             <ChangesTable data={data} onFilter={filter} onRecord={openRecord} />
           ) : (
-            <ActionsTable data={data} open={open} setOpen={setOpen} window={window} onFilter={filter} onRecord={openRecord} />
+            <ActionsTable data={data} open={open} setOpen={setOpen} window={window} onFilter={setFilter} onRecord={openRecord} />
           )}
           {data.count > PAGE_SIZE && (
             <Pagination value={page} total={Math.ceil(data.count / PAGE_SIZE)}

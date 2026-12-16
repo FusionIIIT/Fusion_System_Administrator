@@ -1,4 +1,4 @@
-import { useCallback, useMemo, useState } from "react";
+import { createContext, useCallback, useContext, useMemo, useState } from "react";
 import { useSearchParams } from "react-router-dom";
 
 // Every filter lives in the URL, so a filtered view is a link you can share.
@@ -31,6 +31,25 @@ export const FILTER_LABELS = {
   pk: "Record",
 };
 
+// Click-to-filter fields: each holds a comma-separated list, and a row matching any value shows.
+export const MULTI_FILTERS = ["user", "ip", "status", "level", "method", "path_pattern", "role"];
+// Page numbers of each list; any filter change goes back to page 1.
+const PAGE_KEYS = ["rpage", "epage", "ipage", "apage", "upage", "cpage"];
+const NOT_FILTERS = new Set([...PAGE_KEYS, "tab", "issue", "view"]);
+
+export const splitValues = (raw) => (raw ? String(raw).split(",").filter(Boolean) : []);
+
+// The list with value added, or removed when it is already there ("" when empty).
+export const toggled = (raw, value) => {
+  const values = splitValues(raw);
+  const text = String(value);
+  return (values.includes(text) ? values.filter((v) => v !== text) : [...values, text]).join(",");
+};
+
+// Lets any FilterChip show whether its value is an active filter.
+export const LogFiltersContext = createContext({});
+export const useActiveFilters = () => useContext(LogFiltersContext);
+
 const useLogFilters = () => {
   const [params, setParams] = useSearchParams();
   const [tick, setTick] = useState(0);
@@ -47,6 +66,9 @@ const useLogFilters = () => {
       setParams(
         (current) => {
           const next = new URLSearchParams(current);
+          if (Object.keys(changes).some((key) => !NOT_FILTERS.has(key))) {
+            PAGE_KEYS.filter((key) => !(key in changes)).forEach((key) => next.delete(key));
+          }
           Object.entries(changes).forEach(([key, value]) => {
             if (value === null || value === undefined || value === "") next.delete(key);
             else next.set(key, value);
@@ -58,7 +80,16 @@ const useLogFilters = () => {
     [setParams],
   );
 
-  const setFilter = useCallback((key, value) => update({ [key]: value }), [update]);
+  // On a click-to-filter field a value is added to the list, or removed when already in it.
+  const setFilter = useCallback(
+    (key, value) =>
+      update({ [key]: MULTI_FILTERS.includes(key) && value !== null && value !== undefined ? toggled(params.get(key), value) : value }),
+    [update, params],
+  );
+  const clearAll = useCallback(
+    () => update(Object.fromEntries(Object.keys(FILTER_LABELS).concat("q").map((key) => [key, null]))),
+    [update],
+  );
   const clearFilter = useCallback((key) => update({ [key]: null }), [update]);
   const refresh = useCallback(() => setTick((t) => t + 1), []);
 
@@ -81,7 +112,7 @@ const useLogFilters = () => {
     return out;
   }, [window, filters]);
 
-  return { filters, update, setFilter, clearFilter, refresh, window, apiParams, tick };
+  return { filters, update, setFilter, clearFilter, clearAll, refresh, window, apiParams, tick };
 };
 
 export default useLogFilters;

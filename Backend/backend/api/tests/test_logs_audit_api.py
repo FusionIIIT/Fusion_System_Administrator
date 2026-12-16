@@ -93,6 +93,13 @@ class AuditApiTests(APITestCase):
         self.assertEqual(len(users(module="Examination")), 2)
         self.assertEqual({u for u, _ in users(q="asha")}, {self.fac.username})
 
+    def test_user_and_role_take_several_values(self):
+        def users(**p):
+            return sorted(r["user"] for r in self.get("logs-activity-users", **p).json()["results"])
+        self.assertEqual(users(user=f"{self.fac.username},23BCS265"), sorted([self.fac.username] * 3 + ["23BCS265"] * 2))
+        self.assertEqual(users(role="HOD (CSE),student"), sorted([self.fac.username, "23BCS265"]))
+        self.assertEqual(self.get("logs-changes", actor=f"operator,{self.fac.username}").json()["count"], 2)
+
     def test_bad_params_are_400(self):
         self.assertEqual(self.get("logs-activity-users", result="weird").status_code, 400)
         self.assertEqual(self.get("logs-activity-users", kind="weird").status_code, 400)
