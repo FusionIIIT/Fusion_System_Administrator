@@ -44,7 +44,7 @@ Databases (Postgres):
 
 Run on the prod server. The golden rule:
 
-> **Backend code changed → restart `fusion-sysadmin` and `fusion-backup-scheduler`. Frontend code changed → rebuild `client/dist`.**
+> **Backend code changed → restart `fusion-sysadmin`, `fusion-backup-scheduler` and `fusion-log-collector`. Frontend code changed → rebuild `client/dist`.**
 > A `git pull` alone changes neither the running gunicorn nor the served static bundle.
 
 ```bash
@@ -69,6 +69,7 @@ python ../ops/check_imports.py         # every module loads on the server's Pyth
 #   NO ERP migrations: the batch/ERP models are managed=False over existing tables.
 #   If the tool's OWN tables changed: python manage.py migrate --database=system_db
 sudo systemctl restart fusion-sysadmin fusion-backup-scheduler
+sudo systemctl restart fusion-log-collector   # once installed (see "Logs dashboard")
 cd ../..
 
 # 3. Frontend — ONLY if client files changed
@@ -141,6 +142,61 @@ The Role History page reads `sysadmin_role_history` in the ERP database. A trigg
    reinstalls the trigger, merges back any history an unfinished restore left saved in
    `system_db`, and writes the removed/assigned rows that bring history in line with the
    roles held now.
+
+---
+
+### Logs dashboard (one-time setup)
+
+The Logs page (System → Logs) shows errors, requests, logins and admin actions for Fusion
+and the System Admin. A small service, `fusion-log-collector`, reads the system journal
+and nginx's JSON access log every 5 seconds into `system_db` (tables `logs_*`, kept 30
+days). Passwords, tokens and OTPs are masked before anything is stored.
+
+1. **Deploy the System Admin** as above, including
+   `python manage.py migrate --database=system_db` (adds the `logs_*` tables), the
+   backend restart and the client rebuild. Also check that Fusion's errors reach the
+   journal: `sudo systemctl cat fusion-client-backend` must not send stderr elsewhere
+   (no `StandardError=` and no `--error-logfile` in its `override.conf`).
+2. **nginx**: apply `Backend/ops/nginx/logs-dashboard.conf` (it says where each part
+   goes). Before saving, check each location you add `proxy_set_header` to: if it had
+   none before, it was inheriting the server block's `Host` / `X-Forwarded-*` lines, and
+   adding one line stops that inheritance — copy those lines into the location too
+   (`nginx -t` does not catch this; Django would answer 400 to every request). Then:
+   ```bash
+   sudo cp /etc/nginx/sites-available/fusion ~/fusion.nginx.bak      # before editing
+   sudo nginx -t && sudo systemctl reload nginx
+   curl -s -o /dev/null -w '%{http_code}\n' https://fusion.iiitdmj.ac.in/api/auth/me     # not 400
+   curl -s -o /dev/null -w '%{http_code}\n' https://fusion.iiitdmj.ac.in/sysadmin/api/   # not 400
+   sudo tail -n 2 /var/log/nginx/fusion_access.json.log            # JSON lines arrive
+   ```
+   A 400 means a location lost its headers: restore `~/fusion.nginx.bak` and reload.
+3. **Install the collector service**:
+   ```bash
+   sudo cp Backend/ops/systemd/fusion-log-collector.service /etc/systemd/system/
+   sudo systemctl daemon-reload
+   sudo systemctl enable --now fusion-log-collector
+   systemctl is-active fusion-log-collector                       # active
+   sudo journalctl -u fusion-log-collector -n 20 --no-pager        # no repeating errors
+   ```
+   It runs as `fusion` with the `systemd-journal` and `adm` groups, so it reads the
+   journal and nginx's logs without sudo. One copy only: it holds
+   `Backend/backups/.log-collector.lock`. On first start it reads the last 10 minutes of
+   the journal and the whole JSON access log.
+4. **Deploy the Fusion change** (structured logging, the "login failed" line and error
+   logging in examination and academic procedures) with `~/deploy.sh`. Until then the
+   page shows "No Fusion errors yet — Fusion structured logging is not deployed"; requests
+   and health still work. After it, check `grep -n DEBUG Fusion/settings/production.py`
+   in the Fusion checkout: prod should not run with `DEBUG = True`.
+5. **Check the page**: every pill in the health strip is green (the nightly NAS backup is
+   amber when the Dell share was not mounted), a test 404 (open
+   `https://fusion.iiitdmj.ac.in/no-such-page`) shows on the Requests tab within seconds,
+   and there is no "Log collector is not running" banner.
+
+Settings (root `.env`, all optional): `LOGS_NGINX_JSON_PATH`, `LOGS_NIGHTLY_BACKUP_LOG`
+(default `/home/fusion/db_backups/backup.log`), `LOGS_RETENTION_DAYS` (30),
+`LOGS_SERVER_IPS` (the server's own addresses, left out of per-IP login counts) and
+`LOGS_JOURNAL_UNITS` (`unit=app,...`). After a backend change, restart
+`fusion-log-collector` too.
 
 ---
 

@@ -15,15 +15,22 @@ Including another URLconf
     2. Add a URL to urlpatterns:  path('blog/', include('blog.urls'))
 """
 
+import logging
+
 from django.conf import settings
 from django.contrib import admin
 from django.urls import include, path
 from rest_framework.authtoken.models import Token
 from rest_framework.authtoken.views import ObtainAuthToken
 from rest_framework.decorators import api_view
+from rest_framework.exceptions import ValidationError
 from rest_framework.response import Response
 
 from iam.network import ClientAddressThrottle
+
+# Console logins, for the logs dashboard's Security and Admin activity tabs.
+# Never log the password: only the name that was tried.
+auth_logger = logging.getLogger("backend.auth")
 
 
 def _set_auth_cookie(response, token_key):
@@ -58,8 +65,20 @@ class LoginView(ObtainAuthToken):
         serializer = self.serializer_class(
             data=request.data, context={"request": request}
         )
-        serializer.is_valid(raise_exception=True)
+        try:
+            serializer.is_valid(raise_exception=True)
+        except ValidationError:
+            attempted = request.data.get("username", "") if hasattr(request.data, "get") else ""
+            auth_logger.warning(
+                "console login failed",
+                extra={"request": request._request, "username": str(attempted or "")[:150]},
+            )
+            raise
         user = serializer.validated_data["user"]
+        auth_logger.info(
+            "console login ok",
+            extra={"request": request._request, "username": user.get_username()},
+        )
         Token.objects.filter(user=user).delete()
         token = Token.objects.create(user=user)
         # Deliver the token as an httpOnly cookie (browser SPA) AND in the body

@@ -13,6 +13,8 @@ class SystemDBRouter:
       * the archive log and the faculty service-status history
         (``archivelog``, ``facultystatuschange``), and the role-history copy
         held across an ERP restore (``rolehistoryrestorebuffer``).
+      * the logs dashboard's tables (``logevent``, ``requestlog``, ``logissue``,
+        ``healthsnapshot``, ``collectorstate``).
 
     Everything else (the api app's ``managed=False`` ERP models) stays on
     ``default``.
@@ -34,7 +36,9 @@ class SystemDBRouter:
     # Individual api models (managed=True) that live in system_db. The rest of
     # the api app (managed=False ERP tables) stays on default.
     system_models = {'backuprecord', 'restorerecord', 'backupschedule', 'healthcheck', 'archivelog',
-                     'facultystatuschange', 'rolehistoryrestorebuffer'}
+                     'facultystatuschange', 'rolehistoryrestorebuffer',
+                     # The logs dashboard's store (api/models/logs.py).
+                     'logevent', 'requestlog', 'logissue', 'healthsnapshot', 'collectorstate'}
 
     def _routes_to_system(self, app_label, model_name=None):
         if app_label in self.route_app_labels:
