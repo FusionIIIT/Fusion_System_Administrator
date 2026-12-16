@@ -24,8 +24,17 @@ export const setFacultyStatus = async ({ username, status, other_text, effective
   return data;
 };
 
-export const changeFacultyStatus = async ({ usernames, status, other_text, effective_from, remarks, returns_on }) => {
+export const changeFacultyStatus = async ({
+  usernames,
+  status,
+  other_text,
+  effective_from,
+  remarks,
+  returns_on,
+  kind = "faculty",
+}) => {
   const { data } = await axiosInstance.post(`${BASE}/change/`, {
+    kind,
     usernames,
     status,
     other_text,
@@ -36,8 +45,8 @@ export const changeFacultyStatus = async ({ usernames, status, other_text, effec
   return data;
 };
 
-export const restoreFaculty = async (usernames) => {
-  const { data } = await axiosInstance.post(`${BASE}/restore/`, { usernames });
+export const restoreFaculty = async (usernames, kind = "faculty") => {
+  const { data } = await axiosInstance.post(`${BASE}/restore/`, { usernames, kind });
   return data;
 };
 

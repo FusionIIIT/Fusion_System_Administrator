@@ -20,6 +20,7 @@ import AppLayout from "./components/AppLayout/AppLayout.jsx";
 import DashboardPage from "./pages/Dashboard/DashboardPage.jsx";
 import ArchiveStudentsPage from "./pages/ArchivingPages/ArchiveStudentsPage.jsx";
 import ArchiveFacultyPage from "./pages/ArchivingPages/ArchiveFacultyPage.jsx";
+import ArchiveStaffPage from "./pages/ArchivingPages/ArchiveStaffPage.jsx";
 
 import DeleteUserPage from "./pages/UserManagementPages/DeleteUserPage.jsx";
 import ResetUserPasswordPage from "./pages/UserManagementPages/ResetUserPasswordPage.jsx";
@@ -62,6 +63,7 @@ function Layout() {
         <Route path="/logs" element={<LogsPage />} />
         <Route path="/archive/students" element={<ArchiveStudentsPage />} />
         <Route path="/archive/faculty" element={<ArchiveFacultyPage />} />
+        <Route path="/archive/staff" element={<ArchiveStaffPage />} />
         <Route path="/backups" element={<BackupPage />} />
         <Route path="/backups/schedules" element={<SchedulePage />} />
         <Route path="*" element={<Navigate to="/dashboard" replace />} />
