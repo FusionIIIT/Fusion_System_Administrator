@@ -44,6 +44,21 @@ class RoleHistoryTriggerTests(TestCase):
             self.assertEqual(row.action, "assigned")
             self.assertLess(abs((timezone.now() - row.recorded_at).total_seconds()), 60)
 
+    def test_initial_load_role_without_held_at(self):
+        # On prod some roles were given by SQL with no held_at (the column is
+        # nullable there). The install must still load them, dated "on or
+        # before" the install, instead of failing on changed_at NOT NULL.
+        with connection.cursor() as c:
+            c.execute("ALTER TABLE globals_holdsdesignation ALTER COLUMN held_at DROP NOT NULL")
+        holds = self.factory.holds(self.user, "Dean Academic")
+        with connection.cursor() as c:
+            c.execute("UPDATE globals_holdsdesignation SET held_at = NULL WHERE id = %s", [holds.pk])
+        fresh_install()
+        [row] = self.rows(note="initial load")
+        self.assertEqual((row.username, row.designation, row.action),
+                         (self.user.username, "Dean Academic", "assigned"))
+        self.assertEqual(row.changed_at, row.recorded_at)
+
     def test_insert_logs_assigned(self):
         fresh_install()
         self.factory.holds(self.user, "HOD")

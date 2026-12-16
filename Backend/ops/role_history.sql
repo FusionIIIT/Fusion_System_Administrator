@@ -123,6 +123,7 @@ $$;
 
 -- Initial load: everyone's current roles, once. held_at is when the row was
 -- last saved, so the page shows these as "on or before" that time.
+-- Roles given by SQL with no held_at are dated at the install itself.
 -- Skipped when fusion.skip_initial_load is 'on': the System Admin sets it
 -- after a restore, when it is about to put the saved history back.
 INSERT INTO sysadmin_role_history
@@ -130,7 +131,7 @@ INSERT INTO sysadmin_role_history
      working_id, working_username, changed_at, recorded_at,
      actor, app, db_user, note)
 SELECT 'assigned', h.user_id, u.username, h.designation_id, d.name,
-       h.working_id, w.username, h.held_at, now(),
+       h.working_id, w.username, coalesce(h.held_at, now()), now(),  -- no held_at: "on or before" now
        NULL, 'initial load', left(session_user, 64), 'initial load'
 FROM globals_holdsdesignation h
 LEFT JOIN auth_user u ON u.id = h.user_id
