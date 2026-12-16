@@ -1,5 +1,6 @@
-"""Faculty service status is a record kept in system_db; it never touches the
-ERP account. All data is synthetic."""
+"""Faculty service status, kept in system_db, decides login: only In Service
+and On Lien keep it. All data is synthetic."""
+import datetime
 from django.contrib.auth.models import User
 from django.test import TestCase
 from django.urls import reverse
@@ -7,7 +8,7 @@ from rest_framework.test import APITestCase
 
 from iam.tests.erp_fixture import ErpFactory
 
-from ..models import FacultyStatusChange
+from ..models import ArchiveLog, FacultyStatusChange
 from ..models.erp import AuthUser, GlobalsExtrainfo, GlobalsFaculty
 from ..services import faculty_status as svc
 from ..services.archive import ServiceError
@@ -61,10 +62,10 @@ class FacultyStatusTests(TestCase):
         self.assertEqual(FacultyStatusChange.objects.count(), 1)
         self.assertEqual(self.row(self.other.username)["status"], "IN_SERVICE")
 
-    def test_latest_recorded_wins(self):
+    def test_latest_date_wins(self):
         self.set("ON_LIEN", date="2026-07-01")
         self.set("IN_SERVICE", date="2026-01-01")
-        self.assertEqual(self.row(self.prof.username)["status"], "IN_SERVICE")
+        self.assertEqual(self.row(self.prof.username)["status"], "ON_LIEN")
         history = svc.history(self.prof.username)["results"]
         self.assertEqual([h["status"] for h in history], ["IN_SERVICE", "ON_LIEN"])
 
@@ -104,18 +105,6 @@ class FacultyStatusTests(TestCase):
         history = svc.history(self.prof.username.upper())
         self.assertEqual(history["username"], self.prof.username)
         self.assertEqual(len(history["results"]), 1)
-
-    def test_archived_faculty_excluded_and_refused(self):
-        GlobalsExtrainfo.objects.filter(user=self.prof).update(user_status="ARCHIVED")
-        AuthUser.objects.filter(pk=self.prof.pk).update(is_active=False)
-        self.assertIsNone(self.row(self.prof.username))
-        self.assertIn("archived", self.assertRefused(400, self.set))
-
-    def test_never_touches_erp_status(self):
-        self.set("RESIGNED")
-        extra = GlobalsExtrainfo.objects.get(user=self.prof)
-        self.assertEqual(extra.user_status, "PRESENT")
-        self.assertTrue(AuthUser.objects.get(pk=self.prof.pk).is_active)
 
     def test_same_as_current_refused(self):
         self.set("ON_LIEN", date="2026-07-01")
@@ -173,6 +162,82 @@ class FacultyStatusApiTests(APITestCase):
     def test_history_requires_username(self):
         self.login(staff=True)
         self.assertEqual(self.client.get(reverse("faculty-status-history")).status_code, 400)
+
+
+TODAY = datetime.date(2026, 12, 16)
+
+
+class StatusRuleTests(TestCase):
+    databases = {"default", "system_db"}
+
+    def setUp(self):
+        factory = ErpFactory(seed=7)
+        self.prof = make_faculty(factory).username
+        self.other = make_faculty(factory, department="ECE").username
+        factory.student(roll_no="21BCS001")
+
+    def change(self, status, date="2026-12-16", other_text="", usernames=None):
+        return svc.change_status(usernames or [self.prof], status, other_text, date, "", "op", today=TODAY)
+
+    def account(self, username):
+        user = AuthUser.objects.get(username=username)
+        return user.is_active, GlobalsExtrainfo.objects.get(user=user).user_status
+
+    def test_on_lien_keeps_login(self):
+        result = self.change("ON_LIEN")
+        self.assertEqual(self.account(self.prof), (True, "PRESENT"))
+        self.assertEqual(result["login"], "kept")
+        self.assertFalse(ArchiveLog.objects.exists())
+
+    def test_retired_cuts_login_and_logs(self):
+        result = self.change("RETIRED")
+        self.assertEqual(self.account(self.prof), (False, "ARCHIVED"))
+        log = ArchiveLog.objects.get()
+        self.assertEqual((log.user_type, log.action, log.previous_status, log.new_status, log.performed_by),
+                         ("faculty", "archive", "PRESENT", "ARCHIVED", "op"))
+        self.assertIsNotNone(FacultyStatusChange.objects.get().applied_at)
+        self.assertEqual(result["login"], "cut")
+
+    def test_other_cuts_login(self):
+        self.change("OTHER", other_text="Transferred")
+        self.assertEqual(self.account(self.prof), (False, "ARCHIVED"))
+
+    def test_future_date_only_records(self):
+        result = self.change("RETIRED", date="2026-12-31")
+        self.assertEqual(self.account(self.prof), (True, "PRESENT"))
+        self.assertTrue(result["scheduled"])
+        self.assertIsNone(FacultyStatusChange.objects.get().applied_at)
+        self.assertIn("31-12-2026", result["message"])
+
+    def test_bulk_reports_non_faculty_and_changes_the_rest(self):
+        result = self.change("RESIGNED", usernames=[self.prof.upper(), "21BCS001", "nobody", self.other])
+        self.assertEqual(result["processed"], [self.prof, self.other])
+        self.assertEqual(result["failed"], ["21BCS001", "nobody"])
+        self.assertEqual(self.account(self.prof), (False, "ARCHIVED"))
+        self.assertEqual(self.account(self.other), (False, "ARCHIVED"))
+        self.assertEqual(self.account("21BCS001"), (True, "PRESENT"))
+
+    def test_empty_selection_refused(self):
+        with self.assertRaises(ServiceError) as ctx:
+            svc.change_status([], "RETIRED", "", "2026-12-16", "", "op", today=TODAY)
+        self.assertEqual(ctx.exception.payload["message"], "No faculty selected.")
+
+    def test_restore_turns_login_back_on(self):
+        self.change("RETIRED")
+        svc.restore([self.prof], "op", today=TODAY)
+        self.assertEqual(self.account(self.prof), (True, "PRESENT"))
+        latest = FacultyStatusChange.objects.order_by("-id").first()
+        self.assertEqual((latest.status, latest.effective_from), ("IN_SERVICE", TODAY))
+        self.assertEqual(ArchiveLog.objects.order_by("-id").first().action, "restore")
+
+    def test_set_status_on_login_cut_faculty_allowed(self):
+        self.change("RETIRED")
+        svc.set_status(self.prof, "ON_LIEN", "", "2026-12-16", "", "op", today=TODAY)
+        self.assertEqual(self.account(self.prof), (True, "PRESENT"))
+
+    def test_today_is_ist(self):
+        evening_utc = datetime.datetime(2026, 12, 15, 19, 0, tzinfo=datetime.timezone.utc)
+        self.assertEqual(svc.today_ist(evening_utc), datetime.date(2026, 12, 16))
 
 
 class MigrationTests(TestCase):
