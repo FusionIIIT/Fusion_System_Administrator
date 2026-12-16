@@ -56,6 +56,10 @@ class Command(BaseCommand):
 
         sched = BlockingScheduler(timezone=backup_scheduler.SCHEDULE_TZ)
         backup_scheduler.sync_jobs(sched)
+        # Faculty status changes dated today or earlier: catch up now (the
+        # server may have been down at midnight), then daily at 00:05 IST.
+        backup_scheduler.run_faculty_status_job()
+        backup_scheduler.register_faculty_status_job(sched)
         sched.add_job(
             backup_scheduler.sync_jobs,
             "interval",

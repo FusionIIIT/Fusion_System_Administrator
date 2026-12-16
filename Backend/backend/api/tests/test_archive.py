@@ -4,8 +4,9 @@ from django.test import TestCase
 
 from iam.tests.erp_fixture import ErpFactory
 
-from ..models import ArchiveLog
-from ..models.erp import AuthUser, Batch, Curriculum, Discipline, GlobalsExtrainfo, Programme, Student
+from ..models import ArchiveLog, FacultyStatusChange
+from ..models.erp import (AuthUser, Batch, Curriculum, Discipline, GlobalsExtrainfo, GlobalsFaculty,
+                          Programme, Student)
 from ..services import archive
 
 
@@ -53,13 +54,29 @@ class ArchiveTests(TestCase):
         archive.restore_users(["21BCS001"], "student", "operator")
         self.assertEqual(self.state("21BCS001"), ("PRESENT", True))
 
-    def test_faculty_moved_to_alumni_is_still_deactivated(self):
-        # Fusion's read-only lock covers students only; a former faculty
-        # member keeps no access.
+    def test_faculty_archive_action_refused(self):
         prof = self.factory.employee(kind="faculty", department="CSE")
-        result = archive.archive_users([prof.username], "faculty", "alumni", "operator")
-        self.assertEqual(self.state(prof.username), ("ALUMNI", False))
-        self.assertEqual(result["message"], "1 faculty(s) moved to alumni and deactivated.")
+        for action in ("archive", "alumni"):
+            with self.assertRaises(archive.ServiceError) as ctx:
+                archive.archive_users([prof.username], "faculty", action, "operator")
+            self.assertEqual(ctx.exception.payload["message"], "Use Change status for faculty.")
+        self.assertEqual(self.state(prof.username), ("PRESENT", True))
+
+    def test_alumni_without_status_listed_as_not_recorded(self):
+        prof = self.factory.employee(kind="faculty", department="CSE")
+        GlobalsFaculty.objects.create(id=GlobalsExtrainfo.objects.get(user=prof))
+        GlobalsExtrainfo.objects.filter(user=prof).update(user_status="ALUMNI")
+        AuthUser.objects.filter(pk=prof.pk).update(is_active=False)
+        listing = archive.list_people("faculty", archived=True)
+        self.assertEqual(listing["options"][0], {"value": "IN_SERVICE", "label": "In Service"})
+        self.assertNotIn("options", archive.list_people("student"))
+        row = listing["results"][0]
+        self.assertEqual((row["username"], row["status"], row["erp_status"], row["can_login"]),
+                         (prof.username, "NOT_RECORDED", "ALUMNI", False))
+        result = archive.restore_users([prof.username], "faculty", "operator")
+        self.assertEqual(self.state(prof.username), ("PRESENT", True))
+        self.assertEqual(FacultyStatusChange.objects.get(username=prof.username).status, "IN_SERVICE")
+        self.assertIn("restored", result["message"])
 
     # Withdrawn students belong to Fusion's Student Status page.
 
