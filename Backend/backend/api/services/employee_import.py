@@ -103,9 +103,16 @@ def _designation_name(row, kind):
     return name
 
 
+MODULE_FLAGS = [f.name for f in GlobalsModuleaccess._meta.fields if f.get_internal_type() == "BooleanField"]
+
+
 def _gives_access(name):
-    """True if holding this designation opens Fusion modules (a module-access row)."""
-    return GlobalsModuleaccess.objects.filter(designation__iexact=name).exists()
+    """True if holding this designation opens at least one Fusion module.
+    Every designation has a module-access row; most have every module off."""
+    for flags in GlobalsModuleaccess.objects.filter(designation__iexact=name).values(*MODULE_FLAGS):
+        if any(flags.values()):
+            return True
+    return False
 
 
 def _staff_designation(plan, wanted):
@@ -244,7 +251,10 @@ def _plan_update(plan, today):
         else:
             plan.extra_updates["pf_no"] = (extra.pf_no, pf)
     title = TITLES.get(row["title"].strip().lower())
-    if title and extra.title != title:
+    flips = {TITLE_SEX.get(title), TITLE_SEX.get(extra.title)} == {"M", "F"}
+    if title and extra.title != title and flips:
+        plan.notes.append(f"title {title} in the list does not match {extra.title} in Fusion; not changed")
+    elif title and extra.title != title:
         plan.extra_updates["title"] = (extra.title, title)
     sex = row["gender"].strip().upper()[:1]
     if sex in ("M", "F", "O") and extra.sex != sex:
