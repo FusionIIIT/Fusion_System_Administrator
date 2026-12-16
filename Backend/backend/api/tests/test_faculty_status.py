@@ -54,7 +54,7 @@ class FacultyStatusTests(TestCase):
         self.assertEqual(options[0], {"value": "IN_SERVICE", "label": "In Service"})
         self.assertEqual(options[1], {"value": "ON_LIEN", "label": "On Lien"})
         self.assertEqual(options[-1], {"value": "OTHER", "label": "Other"})
-        self.assertEqual(len(options), 14)
+        self.assertEqual(len(options), 18)
 
     def test_set_and_list_current(self):
         self.set(remarks="Order 12/2026")
@@ -527,3 +527,86 @@ class MigrationTests(TestCase):
         for row in FacultyStatusChange.objects.filter(username__in=["a1", "a2"]):
             self.assertEqual(row.applied_at, row.created_at)
         self.assertIsNone(FacultyStatusChange.objects.get(username="a3").applied_at)
+
+
+class ExpandedStatusTests(TestCase):
+    """Statuses the institute lists use (Relieved) and other separations, and
+    temporary statuses with a return date (On Deputation is a temporary freeze)."""
+    databases = {"default", "system_db"}
+
+    def setUp(self):
+        self.prof = make_faculty(ErpFactory(seed=11))
+        self.today = datetime.date(2026, 12, 16)
+
+    def login(self):
+        return AuthUser.objects.get(username=self.prof.username).is_active
+
+    def row(self):
+        return next(r for r in svc.list_faculty()["results"] if r["username"] == self.prof.username)
+
+    def test_new_statuses_are_offered_and_cut_login(self):
+        values = [o["value"] for o in svc.list_faculty()["options"]]
+        for code in ("RELIEVED", "REPATRIATED", "TERMINATED", "TRANSFERRED"):
+            self.assertIn(code, values)
+            self.assertNotIn(code, svc.KEEPS_LOGIN)
+        self.assertEqual(values[-1], "OTHER")
+        svc.change_status([self.prof.username], "RELIEVED", "", "2026-12-16", "", "op", self.today)
+        self.assertFalse(self.login())
+
+    def test_deputation_with_return_date_comes_back_by_itself(self):
+        result = svc.change_status([self.prof.username], "ON_DEPUTATION", "", "2026-12-16", "", "op",
+                                   self.today, returns_on="2027-03-01")
+
+        self.assertFalse(self.login())
+        self.assertIn("Back In Service on 01-03-2027", result["message"])
+        self.assertEqual(self.row()["upcoming"]["status"], "IN_SERVICE")
+        self.assertEqual(self.row()["upcoming"]["effective_from"], "2027-03-01")
+
+        svc.apply_due(today=datetime.date(2027, 3, 1))
+        self.assertTrue(self.login())
+
+    def test_deputation_without_return_date_stays_until_restored(self):
+        svc.change_status([self.prof.username], "ON_DEPUTATION", "", "2026-12-16", "", "op", self.today)
+        self.assertIsNone(self.row()["upcoming"])
+        svc.restore([self.prof.username], "op", self.today)
+        self.assertTrue(self.login())
+
+    def test_return_date_only_for_temporary_statuses(self):
+        with self.assertRaises(ServiceError) as ctx:
+            svc.change_status([self.prof.username], "RESIGNED", "", "2026-12-16", "", "op",
+                              self.today, returns_on="2027-03-01")
+        self.assertEqual(ctx.exception.status, 400)
+        self.assertIn("Returns on", ctx.exception.payload["message"])
+        self.assertTrue(self.login())
+
+    def test_return_date_must_be_after_the_start(self):
+        with self.assertRaises(ServiceError) as ctx:
+            svc.change_status([self.prof.username], "ON_DEPUTATION", "", "2026-12-16", "", "op",
+                              self.today, returns_on="2026-12-16")
+        self.assertEqual(ctx.exception.status, 400)
+        self.assertTrue(self.login())
+
+    def test_temporary_statuses_are_listed_for_the_form(self):
+        self.assertEqual(
+            svc.TEMPORARY,
+            frozenset({"ON_DEPUTATION", "ON_SABBATICAL", "ON_STUDY_LEAVE", "ON_EOL", "ON_LONG_LEAVE", "SUSPENDED"}))
+        self.assertEqual(sorted(svc.list_faculty()["temporary"]), sorted(svc.TEMPORARY))
+
+    def test_single_change_takes_a_return_date_too(self):
+        result = svc.set_status(self.prof.username, "ON_DEPUTATION", "", "2026-12-16", "", "op",
+                                self.today, returns_on="2027-03-01")
+        self.assertIn("Back In Service on 01-03-2027", result["message"])
+        self.assertEqual(result["row"]["upcoming"]["effective_from"], "2027-03-01")
+        self.assertFalse(self.login())
+
+    def test_change_endpoint_passes_the_return_date(self):
+        from rest_framework.test import APIClient
+        admin = User.objects.create_user("sysop", password="x", is_staff=True, is_superuser=True)
+        client = APIClient()
+        client.force_authenticate(admin)
+        response = client.post(reverse("faculty-status-change"), {
+            "usernames": [self.prof.username], "status": "ON_DEPUTATION",
+            "effective_from": svc.today_ist().isoformat(),
+            "returns_on": (svc.today_ist() + datetime.timedelta(days=30)).isoformat()}, format="json")
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(self.row()["upcoming"]["status"], "IN_SERVICE")

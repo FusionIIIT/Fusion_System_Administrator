@@ -22,12 +22,12 @@ def _run(fn, *args):
 
 @api_view(["GET"])
 def list_faculty(request):
-    return _run(service.list_faculty)
+    return _run(service.list_faculty, request.GET.get("kind", "faculty"))
 
 
 @api_view(["GET"])
 def faculty_history(request):
-    return _run(service.history, request.GET.get("username", ""))
+    return _run(service.history, request.GET.get("username", ""), request.GET.get("kind", "faculty"))
 
 
 @api_view(["POST"])
@@ -42,6 +42,9 @@ def set_faculty_status(request):
         data.get("effective_from", ""),
         data.get("remarks", ""),
         getattr(request.user, "username", ""),
+        None,
+        data.get("returns_on") or None,
+        data.get("kind", "faculty"),
     )
 
 
@@ -61,16 +64,21 @@ def change_faculty_status(request):
         data.get("effective_from", ""),
         data.get("remarks", ""),
         _operator(request),
+        None,
+        data.get("returns_on") or None,
+        data.get("kind", "faculty"),
     )
 
 
 @api_view(["POST"])
 @permission_classes(Privileged)
 def restore_faculty(request):
-    return _run(service.restore, request.data.get("usernames") or [], _operator(request))
+    return _run(service.restore, request.data.get("usernames") or [], _operator(request), None,
+                request.data.get("kind", "faculty"))
 
 
 @api_view(["POST"])
 @permission_classes(Privileged)
 def cancel_faculty_status(request):
-    return _run(service.cancel_upcoming, request.data.get("id"), _operator(request))
+    return _run(service.cancel_upcoming, request.data.get("id"), _operator(request), None,
+                request.data.get("kind", "faculty"))

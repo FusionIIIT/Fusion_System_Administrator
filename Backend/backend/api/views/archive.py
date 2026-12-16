@@ -27,7 +27,7 @@ def _run(fn, *args):
 def list_people(request):
     user_type = request.GET.get("type", "student")
     archived = request.GET.get("status") == "archived"
-    keys = _FACULTY_FILTERS if user_type == "faculty" else _STUDENT_FILTERS
+    keys = _FACULTY_FILTERS if user_type in ("faculty", "staff") else _STUDENT_FILTERS
     filters = {k: request.GET.get(k) for k in keys if request.GET.get(k)}
     return _run(service.list_people, user_type, archived, filters)
 

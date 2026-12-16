@@ -10,6 +10,7 @@ class ArchiveLog(models.Model):
     USER_TYPE_CHOICES = [
         ("student", "Student"),
         ("faculty", "Faculty"),
+        ("staff", "Staff"),
     ]
 
     username = models.CharField(max_length=150, db_index=True)

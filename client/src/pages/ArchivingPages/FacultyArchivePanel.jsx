@@ -1,3 +1,4 @@
+/* eslint-disable react/prop-types */
 import { useEffect, useMemo, useState } from "react";
 import {
   Button,
@@ -27,7 +28,23 @@ import { changeFacultyStatus, restoreFaculty } from "../../api/FacultyStatus";
 const PAGE_SIZE = 20;
 const TABS = { active: "Can log in", archived: "Login cut" };
 
-const FacultyArchivePanel = () => {
+// Faculty and non-teaching staff share this page: same statuses, same rule.
+const KIND_TEXT = {
+  faculty: {
+    title: "Archive Faculty",
+    subtitle: "Set a faculty member's service status. Only In Service and On Lien keep their login.",
+    people: "faculty",
+  },
+  staff: {
+    title: "Archive Staff",
+    subtitle: "Set a staff member's service status. Only In Service and On Lien keep their login.",
+    people: "staff",
+  },
+};
+
+// kind: "faculty" or "staff".
+const FacultyArchivePanel = ({ kind = "faculty" }) => {
+  const text = KIND_TEXT[kind];
   const [tab, setTab] = useState("active");
   const [lists, setLists] = useState({ active: [], archived: [] });
   const [options, setOptions] = useState([]);
@@ -42,13 +59,13 @@ const FacultyArchivePanel = () => {
   const load = () => {
     setLoading(true);
     setSelected([]);
-    return Promise.all([fetchArchiveList("faculty", "active"), fetchArchiveList("faculty", "archived")])
+    return Promise.all([fetchArchiveList(kind, "active"), fetchArchiveList(kind, "archived")])
       .then(([active, archived]) => {
         setLists({ active: active.results || [], archived: archived.results || [] });
         setOptions(active.options || archived.options || []);
       })
       .catch((error) =>
-        notifications.show({ title: "Error", message: errorMessage(error, "Failed to load faculty."), color: "red" }),
+        notifications.show({ title: "Error", message: errorMessage(error, `Failed to load ${text.people}.`), color: "red" }),
       )
       .finally(() => setLoading(false));
   };
@@ -77,7 +94,7 @@ const FacultyArchivePanel = () => {
   const filtered = useMemo(() => {
     const term = search.trim().toLowerCase();
     return rows.filter((r) => {
-      if (term && !`${r.full_name} ${r.username}`.toLowerCase().includes(term)) return false;
+      if (term && !`${r.full_name} ${r.username} ${r.pf_no || ""}`.toLowerCase().includes(term)) return false;
       if (filters.department && r.department !== filters.department) return false;
       if (filters.designation && !(r.designation || "").split(", ").includes(filters.designation)) return false;
       if (filters.status && r.status !== filters.status) return false;
@@ -111,7 +128,7 @@ const FacultyArchivePanel = () => {
   const change = async (values) => {
     setSubmitting(true);
     try {
-      finish(await changeFacultyStatus({ usernames: selected, ...values }));
+      finish(await changeFacultyStatus({ usernames: selected, kind, ...values }));
       return true;
     } catch (error) {
       notifications.show({ title: "Error", message: errorMessage(error, "Could not change the status."), color: "red" });
@@ -124,7 +141,7 @@ const FacultyArchivePanel = () => {
   const restore = async () => {
     setSubmitting(true);
     try {
-      finish(await restoreFaculty(selected));
+      finish(await restoreFaculty(selected, kind));
     } catch (error) {
       notifications.show({ title: "Error", message: errorMessage(error, "Could not restore."), color: "red" });
     } finally {
@@ -138,8 +155,8 @@ const FacultyArchivePanel = () => {
   return (
     <Container size="xl">
       <PageHeader
-        title="Archive Faculty"
-        subtitle="Set a faculty member's service status. Only In Service and On Lien keep their login."
+        title={text.title}
+        subtitle={text.subtitle}
       />
 
       <Paper p="lg" radius="md" withBorder>
@@ -156,7 +173,7 @@ const FacultyArchivePanel = () => {
           <Group justify="space-between" align="flex-end" wrap="wrap" gap="sm" mb="md">
             <Group gap="sm" wrap="wrap">
               <TextInput
-                placeholder="Search name or username"
+                placeholder="Search name, username or PF No."
                 leftSection={<FaSearch size={12} />}
                 value={search}
                 onChange={(e) => setSearch(e.currentTarget.value)}
@@ -202,12 +219,12 @@ const FacultyArchivePanel = () => {
             </Center>
           ) : filtered.length === 0 ? (
             <Text ta="center" c="dimmed" py="xl">
-              No faculty match.
+              No {text.people} match.
             </Text>
           ) : (
             <>
               <Text size="sm" c="dimmed" mb="xs">
-                {filtered.length} faculty{count ? ` · ${count} selected` : ""}
+                {filtered.length} {text.people}{count ? ` · ${count} selected` : ""}
               </Text>
               <Table.ScrollContainer minWidth={980}>
                 <Table highlightOnHover verticalSpacing="sm" stickyHeader>
@@ -218,6 +235,7 @@ const FacultyArchivePanel = () => {
                       </Table.Th>
                       <Table.Th>Name</Table.Th>
                       <Table.Th>Username</Table.Th>
+                      <Table.Th>PF No.</Table.Th>
                       <Table.Th>Department</Table.Th>
                       <Table.Th>Designation</Table.Th>
                       <Table.Th>Status</Table.Th>
@@ -240,6 +258,7 @@ const FacultyArchivePanel = () => {
                         </Table.Td>
                         <Table.Td>{r.full_name}</Table.Td>
                         <Table.Td>{r.username}</Table.Td>
+                        <Table.Td>{r.pf_no || "—"}</Table.Td>
                         <Table.Td>{r.department || "—"}</Table.Td>
                         <Table.Td>{r.designation || "—"}</Table.Td>
                         <Table.Td>
@@ -252,7 +271,7 @@ const FacultyArchivePanel = () => {
                           {r.status === NOT_RECORDED ? "—" : showDate(r.effective_from)}
                         </Table.Td>
                         <Table.Td>
-                          {r.upcoming ? <UpcomingNote upcoming={r.upcoming} onCancelled={load} prefix={false} /> : "—"}
+                          {r.upcoming ? <UpcomingNote upcoming={r.upcoming} onCancelled={load} prefix={false} kind={kind} /> : "—"}
                         </Table.Td>
                       </Table.Tr>
                     ))}
@@ -272,7 +291,7 @@ const FacultyArchivePanel = () => {
       <Modal
         opened={dialog === "change"}
         onClose={() => setDialog(null)}
-        title={`Change status of ${count} faculty`}
+        title={`Change status of ${count} ${text.people}`}
         centered
       >
         <StatusChangeForm
@@ -285,7 +304,7 @@ const FacultyArchivePanel = () => {
         />
       </Modal>
 
-      <Modal opened={dialog === "restore"} onClose={() => setDialog(null)} title={`Restore ${count} faculty`} centered>
+      <Modal opened={dialog === "restore"} onClose={() => setDialog(null)} title={`Restore ${count} ${text.people}`} centered>
         <Text size="sm">
           They are recorded as In Service from today and can log in again. The change shows in their status history.
         </Text>

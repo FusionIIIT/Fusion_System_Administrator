@@ -68,6 +68,7 @@ export const NAV_GROUPS = [
         links: [
           { label: "Archive Students", icon: FaArchive, to: "/archive/students" },
           { label: "Archive Faculty", icon: FaArchive, to: "/archive/faculty" },
+          { label: "Archive Staff", icon: FaArchive, to: "/archive/staff" },
         ],
       },
       {

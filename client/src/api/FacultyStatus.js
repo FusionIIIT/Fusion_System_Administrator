@@ -12,22 +12,45 @@ export const fetchFacultyStatusHistory = async (username) => {
   return data;
 };
 
-export const setFacultyStatus = async ({ username, status, other_text, effective_from, remarks }) => {
-  const { data } = await axiosInstance.post(`${BASE}/set/`, { username, status, other_text, effective_from, remarks });
+export const setFacultyStatus = async ({ username, status, other_text, effective_from, remarks, returns_on }) => {
+  const { data } = await axiosInstance.post(`${BASE}/set/`, {
+    username,
+    status,
+    other_text,
+    effective_from,
+    remarks,
+    returns_on,
+  });
   return data;
 };
 
-export const changeFacultyStatus = async ({ usernames, status, other_text, effective_from, remarks }) => {
-  const { data } = await axiosInstance.post(`${BASE}/change/`, { usernames, status, other_text, effective_from, remarks });
+export const changeFacultyStatus = async ({
+  usernames,
+  status,
+  other_text,
+  effective_from,
+  remarks,
+  returns_on,
+  kind = "faculty",
+}) => {
+  const { data } = await axiosInstance.post(`${BASE}/change/`, {
+    kind,
+    usernames,
+    status,
+    other_text,
+    effective_from,
+    remarks,
+    returns_on,
+  });
   return data;
 };
 
-export const restoreFaculty = async (usernames) => {
-  const { data } = await axiosInstance.post(`${BASE}/restore/`, { usernames });
+export const restoreFaculty = async (usernames, kind = "faculty") => {
+  const { data } = await axiosInstance.post(`${BASE}/restore/`, { usernames, kind });
   return data;
 };
 
-export const cancelFacultyStatus = async (id) => {
-  const { data } = await axiosInstance.post(`${BASE}/cancel/`, { id });
+export const cancelFacultyStatus = async (id, kind = "faculty") => {
+  const { data } = await axiosInstance.post(`${BASE}/cancel/`, { id, kind });
   return data;
 };

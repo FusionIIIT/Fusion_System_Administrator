@@ -134,6 +134,8 @@ class GlobalsExtrainfo(models.Model):
         GlobalsDepartmentinfo, on_delete=models.CASCADE, blank=True, null=True
     )
     user = models.OneToOneField(AuthUser, on_delete=models.CASCADE)
+    # Institute PF number of faculty and staff (Fusion globals migration 0016).
+    pf_no = models.CharField(max_length=20, blank=True, null=True, unique=True)
 
     class Meta:
         managed = False

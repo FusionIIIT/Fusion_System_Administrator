@@ -14,13 +14,21 @@ from django.db import transaction
 from django.utils import timezone
 
 from ..models import STATUS_CHOICES, ArchiveLog, AuthUser, FacultyStatusChange, GlobalsExtrainfo, GlobalsFaculty
+from ..models.erp import Staff
 from .archive import ACTIVE_STATUS, ServiceError, _is_archived
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_STATUS = "IN_SERVICE"
+# Faculty and non-teaching staff share the statuses, the login rule and the
+# history table (keyed by username); only the profile table differs.
+PROFILES = {"faculty": GlobalsFaculty, "staff": Staff}
+NOUN = {"faculty": "faculty", "staff": "staff"}
 OTHER = "OTHER"
 KEEPS_LOGIN = frozenset({"IN_SERVICE", "ON_LIEN"})
+# Temporary statuses: login is cut while they last, and the form may take a
+# "Returns on" date, which schedules In Service for that day.
+TEMPORARY = frozenset({"ON_DEPUTATION", "ON_SABBATICAL", "ON_STUDY_LEAVE", "ON_EOL", "ON_LONG_LEAVE", "SUSPENDED"})
 NOT_RECORDED = "NOT_RECORDED"
 CUT_STATUS = "ARCHIVED"
 IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
@@ -138,34 +146,47 @@ def _current(username, today):
     return _due(today).filter(username=username).order_by(*_NEWEST).first()
 
 
-def list_faculty():
-    faculty = list(GlobalsFaculty.objects.select_related("id", "id__user", "id__department"))
+def _kind(kind):
+    kind = str(kind or "faculty").strip().lower()
+    if kind not in PROFILES:
+        raise _bad("Choose faculty or staff.")
+    return kind
+
+
+def list_faculty(kind="faculty"):
+    kind = _kind(kind)
+    faculty = list(PROFILES[kind].objects.select_related("id", "id__user", "id__department"))
     today = today_ist()
     grouped = changes_by_username([f.id.user.username for f in faculty])
     rows = [_row(f, grouped.get(f.id.user.username, []), today) for f in faculty]
     rows.sort(key=lambda r: (r["full_name"].lower(), r["username"]))
-    return {"success": True, "results": rows, "count": len(rows), "options": status_options()}
+    return {"success": True, "results": rows, "count": len(rows), "options": status_options(),
+            "temporary": sorted(TEMPORARY)}
 
 
-def _find_faculty(username):
-    """The faculty record for ``username`` (any case), or a 404."""
+def _find_faculty(username, kind="faculty"):
+    """The faculty (or staff) record for ``username`` (any case), or a 404.
+    With kind=None either kind is accepted (the nightly job)."""
     username = (username or "").strip()
     if not username:
         raise ServiceError({"success": False, "message": "Username is required."})
     user = AuthUser.objects.filter(username__iexact=username).first()
     extra = GlobalsExtrainfo.objects.filter(user=user).first() if user else None
-    faculty = (
-        GlobalsFaculty.objects.select_related("id", "id__user", "id__department").filter(id=extra).first()
-        if extra else None
-    )
+    kinds = [kind] if kind else list(PROFILES)
+    faculty = None
+    for one in kinds if extra else []:
+        faculty = PROFILES[one].objects.select_related("id", "id__user", "id__department").filter(id=extra).first()
+        if faculty:
+            break
     if not faculty:
-        raise ServiceError({"success": False, "message": f"No faculty member found with username '{username}'."},
+        who = "faculty member" if kind == "faculty" else ("staff member" if kind == "staff" else "employee")
+        raise ServiceError({"success": False, "message": f"No {who} found with username '{username}'."},
                            status=404)
     return faculty
 
 
-def history(username):
-    faculty = _find_faculty(username)
+def history(username, kind="faculty"):
+    faculty = _find_faculty(username, _kind(kind))
     canonical = faculty.id.user.username
     changes = FacultyStatusChange.objects.filter(username=canonical).order_by("-created_at", "-id")
     return {"success": True, "username": canonical, "results": [_change_row(c) for c in changes]}
@@ -212,7 +233,7 @@ def apply_login(faculty, status, operator):
     user.save(update_fields=["is_active"])
     ArchiveLog.objects.create(
         username=user.username,
-        user_type="faculty",
+        user_type="staff" if isinstance(faculty, Staff) else "faculty",
         action="restore" if keeps else "archive",
         previous_status=previous or "",
         new_status=target,
@@ -254,6 +275,19 @@ DUPLICATE = "duplicate"    # same as what already decides (or is already schedul
 FIXED = "fixed"            # same as what decides, but the account did not match: brought in line
 
 
+RETURN_PREFIX = "Returns from "
+
+
+def _cancel_returns(username, when, operator):
+    """A new change replaces any scheduled return (from a temporary status)
+    dated after it: a person put on deputation and then terminated must not
+    get login back on the old return date."""
+    FacultyStatusChange.objects.filter(
+        username=username, remarks__startswith=RETURN_PREFIX, effective_from__gt=when,
+        applied_at__isnull=True, cancelled_at__isnull=True,
+    ).update(cancelled_at=timezone.now(), cancelled_by=operator or "")
+
+
 def _save_one(faculty, status, other_text, when, remarks, operator, today):
     """Record one change for one person and apply it when due.
 
@@ -266,6 +300,7 @@ def _save_one(faculty, status, other_text, when, remarks, operator, today):
     if when > today:
         if _identical_upcoming(username, status, other_text, when):
             return DUPLICATE, None, False
+        _cancel_returns(username, when, operator)
         FacultyStatusChange.objects.create(
             username=username, status=status, other_text=other_text, effective_from=when,
             remarks=remarks, changed_by=operator or "",
@@ -274,6 +309,7 @@ def _save_one(faculty, status, other_text, when, remarks, operator, today):
     if _same(_current(username, today), status, other_text, when):
         deciding, changed = _bring_in_line(faculty, operator, today)
         return (FIXED if changed else DUPLICATE), deciding, changed
+    _cancel_returns(username, when, operator)
     change = FacultyStatusChange.objects.create(
         username=username, status=status, other_text=other_text, effective_from=when,
         remarks=remarks, changed_by=operator or "",
@@ -300,10 +336,13 @@ def _scheduled_note(status, when, login_now):
     return f" Login back on from {_show(when)}." if login_now == "cut" else ""
 
 
-def set_status(username, status, other_text, effective_from, remarks, operator, today=None):
+def set_status(username, status, other_text, effective_from, remarks, operator, today=None,
+               returns_on=None, kind="faculty"):
+    kind = _kind(kind)
     status, other_text, when, remarks = _validate(status, other_text, effective_from, remarks)
+    back = _returns_on(status, when, returns_on)
     today = today or today_ist()
-    faculty = _find_faculty(username)
+    faculty = _find_faculty(username, kind)
     user = faculty.id.user
 
     with transaction.atomic(using="system_db"), transaction.atomic(using="default"):
@@ -312,6 +351,8 @@ def set_status(username, status, other_text, effective_from, remarks, operator, 
             label = LABELS[status] if status != OTHER else other_text
             what = "already scheduled for" if when > today else "already"
             raise _bad(f"{user.username} is {what} {label} from {_show(when)}.")
+        if back:
+            _save_one(faculty, DEFAULT_STATUS, "", back, f"{RETURN_PREFIX}{LABELS[status]}", operator, today)
 
     login = _login_after(faculty)
     faculty.id.refresh_from_db()
@@ -325,6 +366,8 @@ def set_status(username, status, other_text, effective_from, remarks, operator, 
             message += (f" Not applied: {_label(deciding)} from {_show(deciding.effective_from)}"
                         " is later and still decides.")
         message += _due_note(login, changed)
+    if back:
+        message += f" Back In Service on {_show(back)}."
     changes = list(FacultyStatusChange.objects.filter(username=user.username))
     return {
         "success": True,
@@ -335,19 +378,39 @@ def set_status(username, status, other_text, effective_from, remarks, operator, 
     }
 
 
-def change_status(usernames, status, other_text, effective_from, remarks, operator, today=None):
+def _returns_on(status, when, returns_on):
+    """The validated return date for a temporary status, or None."""
+    if not str(returns_on or "").strip():
+        return None
+    if status not in TEMPORARY:
+        raise _bad("Returns on is only for a temporary status (deputation, leave, suspension).")
+    try:
+        back = datetime.date.fromisoformat(str(returns_on).strip())
+    except ValueError:
+        raise _bad("Returns on must be a date (YYYY-MM-DD).")
+    if back <= when:
+        raise _bad("Returns on must be after With effect from.")
+    return back
+
+
+def change_status(usernames, status, other_text, effective_from, remarks, operator, today=None,
+                  returns_on=None, kind="faculty"):
     """Record one status for several faculty. Unknown or non-faculty usernames
-    are reported in ``failed``; the rest are still changed."""
+    are reported in ``failed``; the rest are still changed. With ``returns_on``
+    (temporary statuses only), In Service is also scheduled for that day."""
+    kind = _kind(kind)
+    noun = NOUN[kind]
     if not isinstance(usernames, (list, tuple)) or not usernames:
-        raise _bad("No faculty selected.")
+        raise _bad(f"No {noun} selected.")
     status, other_text, when, remarks = _validate(status, other_text, effective_from, remarks)
+    back = _returns_on(status, when, returns_on)
     today = today or today_ist()
 
     processed, failed, logins, overridden, turned_on = [], [], [], 0, 0
     with transaction.atomic(using="system_db"), transaction.atomic(using="default"):
         for uname in usernames:
             try:
-                faculty = _find_faculty(uname if isinstance(uname, str) else "")
+                faculty = _find_faculty(uname if isinstance(uname, str) else "", kind)
             except ServiceError:
                 failed.append(str(uname))
                 continue
@@ -355,6 +418,8 @@ def change_status(usernames, status, other_text, effective_from, remarks, operat
             if canonical in processed:
                 continue
             outcome, _deciding, changed = _save_one(faculty, status, other_text, when, remarks, operator, today)
+            if back:
+                _save_one(faculty, DEFAULT_STATUS, "", back, f"{RETURN_PREFIX}{LABELS[status]}", operator, today)
             login = _login_after(faculty)
             logins.append(login)
             overridden += outcome == OVERRIDDEN
@@ -362,7 +427,7 @@ def change_status(usernames, status, other_text, effective_from, remarks, operat
             processed.append(canonical)
 
     label = LABELS[status] if status != OTHER else other_text
-    message = f"{len(processed)} faculty marked {label} from {_show(when)}."
+    message = f"{len(processed)} {noun} marked {label} from {_show(when)}."
     cut = logins.count("cut")
     if when > today:
         message += _scheduled_note(status, when, "cut" if cut else "kept")
@@ -377,8 +442,10 @@ def change_status(usernames, status, other_text, effective_from, remarks, operat
         elif turned_on:
             message += " Login back on."
         login = "cut" if processed and cut == len(processed) else ("kept" if not cut else "mixed")
+    if back:
+        message += f" Back In Service on {_show(back)}."
     if failed:
-        message += f" {len(failed)} not found or not faculty."
+        message += f" {len(failed)} not found or not {noun}."
     return {
         "success": True,
         "message": message,
@@ -389,19 +456,23 @@ def change_status(usernames, status, other_text, effective_from, remarks, operat
     }
 
 
-def restore(usernames, operator, today=None):
+def restore(usernames, operator, today=None, kind="faculty"):
     """In Service from today: login back on."""
     today = today or today_ist()
-    result = change_status(usernames, DEFAULT_STATUS, "", today.isoformat(), "Restored", operator, today)
-    message = f"{len(result['processed'])} faculty restored: In Service, login back on."
+    noun = NOUN[_kind(kind)]
+    result = change_status(usernames, DEFAULT_STATUS, "", today.isoformat(), "Restored", operator, today,
+                           kind=kind)
+    message = f"{len(result['processed'])} {noun} restored: In Service, login back on."
     if result["failed"]:
-        message += f" {len(result['failed'])} not found or not faculty."
+        message += f" {len(result['failed'])} not found or not {noun}."
     result["message"] = message
     return result
 
 
-def cancel_upcoming(change_id, operator, today=None):
-    """Cancel a change whose date has not come yet. It stays in the history."""
+def cancel_upcoming(change_id, operator, today=None, kind="faculty"):
+    """Cancel a change whose date has not come yet. It stays in the history.
+    The change must belong to a person of ``kind`` (faculty or staff)."""
+    kind = _kind(kind)
     today = today or today_ist()
     try:
         change_id = int(change_id)
@@ -410,6 +481,7 @@ def cancel_upcoming(change_id, operator, today=None):
     change = FacultyStatusChange.objects.filter(pk=change_id).first()
     if change is None:
         raise ServiceError({"success": False, "message": "No such status change."}, status=404)
+    _find_faculty(change.username, kind)
     if change.applied_at or change.cancelled_at or change.effective_from <= today:
         raise _bad("Only an upcoming change can be cancelled.")
     change.cancelled_at = timezone.now()
@@ -433,7 +505,7 @@ def apply_due(today=None, operator="scheduler"):
     for username in list(pending):
         try:
             with transaction.atomic(using="system_db"), transaction.atomic(using="default"):
-                faculty = _find_faculty(username)
+                faculty = _find_faculty(username, kind=None)
                 deciding = _current(username, today)
                 if apply_login(faculty, deciding.status, operator):
                     changed += 1

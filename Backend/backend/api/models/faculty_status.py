@@ -16,6 +16,10 @@ STATUS_CHOICES = [
     ("VOLUNTARY_RETIREMENT", "Voluntary Retirement"),
     ("DECEASED", "Deceased"),
     ("CONTRACT_ENDED", "Contract Ended"),
+    ("RELIEVED", "Relieved"),
+    ("REPATRIATED", "Repatriated"),
+    ("TERMINATED", "Terminated"),
+    ("TRANSFERRED", "Transferred"),
     ("OTHER", "Other"),
 ]
 

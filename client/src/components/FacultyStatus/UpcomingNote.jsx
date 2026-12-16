@@ -6,7 +6,7 @@ import { cancelFacultyStatus } from "../../api/FacultyStatus";
 import { errorMessage, upcomingText } from "./status";
 
 /** The next scheduled change, with a two-step Cancel. */
-const UpcomingNote = ({ upcoming, onCancelled, prefix = true }) => {
+const UpcomingNote = ({ upcoming, onCancelled, prefix = true, kind = "faculty" }) => {
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   if (!upcoming) return null;
@@ -14,7 +14,7 @@ const UpcomingNote = ({ upcoming, onCancelled, prefix = true }) => {
   const cancel = async () => {
     setBusy(true);
     try {
-      const res = await cancelFacultyStatus(upcoming.id);
+      const res = await cancelFacultyStatus(upcoming.id, kind);
       notifications.show({ title: "Cancelled", message: res.message, color: "green" });
       onCancelled();
     } catch (error) {
