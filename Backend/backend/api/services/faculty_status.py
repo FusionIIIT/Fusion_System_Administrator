@@ -21,6 +21,9 @@ logger = logging.getLogger(__name__)
 DEFAULT_STATUS = "IN_SERVICE"
 OTHER = "OTHER"
 KEEPS_LOGIN = frozenset({"IN_SERVICE", "ON_LIEN"})
+# Temporary statuses: login is cut while they last, and the form may take a
+# "Returns on" date, which schedules In Service for that day.
+TEMPORARY = frozenset({"ON_DEPUTATION", "ON_SABBATICAL", "ON_STUDY_LEAVE", "ON_EOL", "ON_LONG_LEAVE", "SUSPENDED"})
 NOT_RECORDED = "NOT_RECORDED"
 CUT_STATUS = "ARCHIVED"
 IST = datetime.timezone(datetime.timedelta(hours=5, minutes=30))
@@ -144,7 +147,8 @@ def list_faculty():
     grouped = changes_by_username([f.id.user.username for f in faculty])
     rows = [_row(f, grouped.get(f.id.user.username, []), today) for f in faculty]
     rows.sort(key=lambda r: (r["full_name"].lower(), r["username"]))
-    return {"success": True, "results": rows, "count": len(rows), "options": status_options()}
+    return {"success": True, "results": rows, "count": len(rows), "options": status_options(),
+            "temporary": sorted(TEMPORARY)}
 
 
 def _find_faculty(username):
@@ -335,12 +339,30 @@ def set_status(username, status, other_text, effective_from, remarks, operator, 
     }
 
 
-def change_status(usernames, status, other_text, effective_from, remarks, operator, today=None):
+def _returns_on(status, when, returns_on):
+    """The validated return date for a temporary status, or None."""
+    if not str(returns_on or "").strip():
+        return None
+    if status not in TEMPORARY:
+        raise _bad("Returns on is only for a temporary status (deputation, leave, suspension).")
+    try:
+        back = datetime.date.fromisoformat(str(returns_on).strip())
+    except ValueError:
+        raise _bad("Returns on must be a date (YYYY-MM-DD).")
+    if back <= when:
+        raise _bad("Returns on must be after With effect from.")
+    return back
+
+
+def change_status(usernames, status, other_text, effective_from, remarks, operator, today=None,
+                  returns_on=None):
     """Record one status for several faculty. Unknown or non-faculty usernames
-    are reported in ``failed``; the rest are still changed."""
+    are reported in ``failed``; the rest are still changed. With ``returns_on``
+    (temporary statuses only), In Service is also scheduled for that day."""
     if not isinstance(usernames, (list, tuple)) or not usernames:
         raise _bad("No faculty selected.")
     status, other_text, when, remarks = _validate(status, other_text, effective_from, remarks)
+    back = _returns_on(status, when, returns_on)
     today = today or today_ist()
 
     processed, failed, logins, overridden, turned_on = [], [], [], 0, 0
@@ -355,6 +377,8 @@ def change_status(usernames, status, other_text, effective_from, remarks, operat
             if canonical in processed:
                 continue
             outcome, _deciding, changed = _save_one(faculty, status, other_text, when, remarks, operator, today)
+            if back:
+                _save_one(faculty, DEFAULT_STATUS, "", back, f"Returns from {LABELS[status]}", operator, today)
             login = _login_after(faculty)
             logins.append(login)
             overridden += outcome == OVERRIDDEN
@@ -377,6 +401,8 @@ def change_status(usernames, status, other_text, effective_from, remarks, operat
         elif turned_on:
             message += " Login back on."
         login = "cut" if processed and cut == len(processed) else ("kept" if not cut else "mixed")
+    if back:
+        message += f" Back In Service on {_show(back)}."
     if failed:
         message += f" {len(failed)} not found or not faculty."
     return {

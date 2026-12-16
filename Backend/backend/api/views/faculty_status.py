@@ -61,6 +61,8 @@ def change_faculty_status(request):
         data.get("effective_from", ""),
         data.get("remarks", ""),
         _operator(request),
+        None,
+        data.get("returns_on") or None,
     )
 
 
