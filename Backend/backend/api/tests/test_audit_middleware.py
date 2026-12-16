@@ -49,6 +49,14 @@ class AuditMiddlewareTests(APITestCase):
             self.client.post(reverse("api-login"), {"username": "nobody", "password": "x"}, format="json")
         self.assertEqual([r.getMessage() for r in logs.records], ["marker"])
 
+    def test_login_and_logout_with_an_old_cookie_are_not_writes(self):
+        with self.assertLogs("api.audit", "INFO") as logs:
+            logging.getLogger("api.audit").info("marker")
+            # The operator's token is still sent (an old cookie) while a failed login is tried.
+            self.client.post(reverse("api-login"), {"username": "nobody", "password": "x"}, format="json")
+            self.client.post(reverse("api-logout"))
+        self.assertEqual([r.getMessage() for r in logs.records], ["marker"])
+
     def test_login_lines_carry_action(self):
         self.client.credentials()
         with self.assertLogs("backend.auth", "INFO") as logs:

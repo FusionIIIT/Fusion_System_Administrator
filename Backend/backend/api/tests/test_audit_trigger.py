@@ -7,13 +7,16 @@ prod gets.
 import hashlib
 import json
 import time
+from unittest import mock
 
 from django.db import connection
+from django.db.utils import ProgrammingError
 from django.test import TestCase, tag
 
 from iam.tests.erp_fixture import ErpFactory
 
 from ..models.erp import AuthUser
+from ..services import audit as audit_service
 from ..services.audit import attach_all, install, uncovered
 
 PROBE_DDL = """
@@ -23,6 +26,12 @@ CREATE TABLE audit_probe (
     aadhar_number text,
     photo bytea,
     note text
+);
+CREATE TABLE audit_probe_student (id_id integer PRIMARY KEY, sem integer);
+CREATE TABLE audit_probe_pair (a integer, b integer, v text, PRIMARY KEY (a, b));
+CREATE TABLE audit_probe_bank (
+    id serial PRIMARY KEY, account_no text, bank_account text, pan_no text, iban_no text,
+    otp_hash text, reset_token_hash text, token text, file_token text
 )
 """
 
@@ -179,3 +188,49 @@ class AuditTriggerTests(TestCase):
         install()
         self.assertEqual(attach_all(), [])
         self.assertEqual(len(self.staging()), 1)
+
+    def test_record_id_from_any_primary_key(self):
+        self.sql("INSERT INTO audit_probe_student (id_id, sem) VALUES (7, 3)")
+        self.sql("UPDATE audit_probe_student SET sem = 4 WHERE id_id = 7")
+        self.sql("INSERT INTO audit_probe_pair (a, b, v) VALUES (1, 2, 'x')")
+        self.sql("DELETE FROM audit_probe_pair")
+        rows = self.staging()
+        self.assertEqual([(r["tbl"], r["op"], r["pk"]) for r in rows], [
+            ("audit_probe_student", "I", "7"), ("audit_probe_student", "U", "7"),
+            ("audit_probe_pair", "I", "1,2"), ("audit_probe_pair", "D", "1,2")])
+
+    def test_old_trigger_without_key_is_replaced(self):
+        self.sql("DROP TRIGGER fusion_audit_trg ON audit_probe_student")
+        self.sql("CREATE TRIGGER fusion_audit_trg AFTER INSERT OR UPDATE OR DELETE ON audit_probe_student "
+                 "FOR EACH ROW EXECUTE PROCEDURE fusion_audit_fn()")
+        self.assertIn("audit_probe_student", attach_all())
+        self.sql("INSERT INTO audit_probe_student (id_id, sem) VALUES (9, 1)")
+        self.assertEqual(self.staging()[-1]["pk"], "9")
+        self.assertNotIn("audit_probe_student", attach_all())
+
+    def test_bank_pan_otp_and_token_columns_masked(self):
+        self.sql("INSERT INTO audit_probe_bank (account_no, bank_account, pan_no, iban_no, otp_hash, "
+                 "reset_token_hash, token, file_token) VALUES ('123456789012', '99887766', 'ABCDE1234F', "
+                 "'GB29NWBK60161331926819', 'h1', 'h2', 'tok', 'ftok')")
+        changes = self.staging()[-1]["changes"]
+        self.assertEqual(changes["account_no"][1], {"last4": "9012", "sha256": sha("123456789012")})
+        self.assertEqual(changes["bank_account"][1]["last4"], "7766")
+        self.assertEqual(changes["pan_no"][1]["last4"], "234F")
+        self.assertEqual(changes["iban_no"][1]["last4"], "6819")
+        for col in ("otp_hash", "reset_token_hash", "token", "file_token"):
+            self.assertEqual(changes[col][1], "***", col)
+
+    def test_one_table_without_rights_does_not_stop_the_rest(self):
+        self.sql("DROP TRIGGER fusion_audit_trg ON audit_probe_pair")
+        self.sql("DROP TRIGGER fusion_audit_trg ON audit_probe_student")
+        real = audit_service._attach
+
+        def attach(cursor, table, keys):
+            if table == "audit_probe_pair":
+                raise ProgrammingError("must be owner of table audit_probe_pair")
+            return real(cursor, table, keys)
+
+        with mock.patch.object(audit_service, "_attach", side_effect=attach):
+            newly = attach_all()
+        self.assertIn("audit_probe_student", newly)
+        self.assertIn("audit_probe_pair", uncovered())

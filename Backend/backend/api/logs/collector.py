@@ -27,7 +27,8 @@ PURGE_EVERY = datetime.timedelta(hours=1)
 PURGE_BATCH = 5000
 MAX_BACKOFF = 300
 AUDIT_CHECK_EVERY = datetime.timedelta(hours=1)
-SEAL_AT = datetime.time(23, 55)  # IST
+SEAL_AFTER = datetime.time(0, 10)  # IST: a day is sealed once its last rows have been copied
+SEAL_RETRY = datetime.timedelta(minutes=30)
 
 
 def build_sources():
@@ -46,7 +47,7 @@ class Collector:
         self._last_purge = None
         self._failures = {}  # source name -> (count, retry_after)
         self._last_audit_check = None
-        self._sealed_day = None
+        self._seal_tried = (None, None)  # (day, when) of the last attempt
         self._archived_day = None
 
     def run_once(self):
@@ -77,7 +78,7 @@ class Collector:
         CollectorState.objects.using(DB).update_or_create(name=name, defaults={"position": position})
 
     def verify_audit(self):
-        """Recheck new audit rows (and a sample of old ones); a break stays flagged."""
+        """Recheck new audit rows (and a sample of old ones) and every seal; a break stays flagged."""
         state = CollectorState.objects.using(DB).filter(name="audit_chain").first()
         position = dict(state.position) if state else {}
         bad = audit_source.verify_chain(since_id=position.get("verified_id"))
@@ -87,24 +88,30 @@ class Collector:
             latest = AuditChange.objects.using(DB).order_by("-id").values_list("id", flat=True).first()
             if latest:
                 position["verified_id"] = latest
+        seal_day = audit_source.check_seals()
+        if seal_day:
+            position["seal_broken"] = position.get("seal_broken") or seal_day
         self._save_state("audit_chain", position)
 
     def count_suppressed(self):
         self._save_state("journal_suppressed", {"count": audit_source.suppressed_count(self.unit_runner)})
 
     def seal_if_due(self):
-        """After 23:55 IST, seal and email the day once; also any unsealed yesterday."""
+        """Seal and email the previous IST day once it is over (from 00:10); retry a failed
+        email every 30 minutes."""
         now = self.now().astimezone(probes.IST)
-        today = now.date()
-        if self._sealed_day == today:
+        day = now.date() - datetime.timedelta(days=1 if now.time() >= SEAL_AFTER else 2)
+        if AuditSeal.objects.using(DB).filter(day=day).exclude(emailed_at=None).exists():
             return
-        yesterday = today - datetime.timedelta(days=1)
-        if not AuditSeal.objects.using(DB).filter(day=yesterday).exists() and \
-                AuditChange.objects.using(DB).exists():
-            audit_source.seal_day(yesterday)
-        if now.time() >= SEAL_AT:
-            audit_source.seal_day(today)
-            self._sealed_day = today
+        if not AuditSeal.objects.using(DB).exists():
+            first = AuditChange.objects.using(DB).order_by("id").values_list("at", flat=True).first()
+            if first is None or day < first.astimezone(probes.IST).date():
+                return  # the audit had not started on that day
+        tried_day, tried_at = self._seal_tried
+        if tried_day == day and now - tried_at < SEAL_RETRY:
+            return
+        self._seal_tried = (day, now)
+        audit_source.seal_day(day)
 
     def archive_if_due(self):
         """Once a day: move months past AUDIT_RETENTION_DAYS (earlier when the disk is short)."""

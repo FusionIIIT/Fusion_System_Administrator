@@ -18,6 +18,18 @@ logger = logging.getLogger("api.audit")
 WRITE_METHODS = ("POST", "PUT", "PATCH", "DELETE")
 KEYS = ("fusion.actor", "fusion.role", "fusion.role_verified", "fusion.request_id")
 ROLE = "System Admin"
+# Log in and log out write their own action lines (backend.auth); a login tried while an
+# old auth cookie is still sent must not be logged as a write by that operator.
+OWN_LINES = {"api-login", "api-logout"}
+
+
+def _has_own_line(request):
+    from django.urls import Resolver404, resolve
+
+    try:
+        return resolve(request.path_info).url_name in OWN_LINES
+    except Resolver404:
+        return False
 
 
 def _operator(request):
@@ -49,7 +61,7 @@ class AuditMiddleware:
         self.get_response = get_response
 
     def __call__(self, request):
-        if request.method not in WRITE_METHODS:
+        if request.method not in WRITE_METHODS or _has_own_line(request):
             return self.get_response(request)
         actor, tagged = "", False
         try:

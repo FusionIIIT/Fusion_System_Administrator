@@ -43,20 +43,34 @@ const exportCsv = (path, params, name) =>
     .then((cut) => cut && notifications.show({ message: "Only the first 50,000 rows were exported." }))
     .catch(() => notifications.show({ color: "red", message: "Could not export." }));
 
-// Changes one request made, loaded when its row is opened.
-const RequestChanges = ({ row, window, onRecord }) => {
-  const [rows, setRows] = useState(null);
+const HOUR = 60 * 60 * 1000;
+
+// Changes one request made, loaded when its row is opened: looked for in the hour around
+// the request (not the page's period, which may end just after it).
+const RequestChanges = ({ row, onRecord, onAll }) => {
+  const [data, setData] = useState(null);
   useEffect(() => {
     let alive = true;
-    fetchChanges({ from: window.from, to: window.to, request_id: row.request_id, page_size: 200 })
-      .then((data) => alive && setRows(data.results))
-      .catch(() => alive && setRows([]));
+    const at = new Date(row.ts).getTime();
+    fetchChanges({ from: new Date(at - HOUR).toISOString(), to: new Date(at + HOUR).toISOString(),
+      request_id: row.request_id, page_size: 200 })
+      .then((fresh) => alive && setData(fresh))
+      .catch(() => alive && setData({ count: 0, results: [] }));
     return () => {
       alive = false;
     };
-  }, [row.request_id, window.from, window.to]);
-  if (rows === null) return <Loader size="xs" />;
-  return <ChangeList rows={rows} onRecord={onRecord} />;
+  }, [row.request_id, row.ts]);
+  if (data === null) return <Loader size="xs" />;
+  return (
+    <>
+      <ChangeList rows={data.results} onRecord={onRecord} />
+      {data.count > data.results.length && (
+        <Button size="compact-xs" variant="subtle" mt={4} onClick={onAll}>
+          Showing {data.results.length} of {data.count.toLocaleString("en-IN")} changes: see them all in Data changes
+        </Button>
+      )}
+    </>
+  );
 };
 
 const RoleCell = ({ row, onFilter }) => {
@@ -74,7 +88,7 @@ const RoleCell = ({ row, onFilter }) => {
   );
 };
 
-const ActionsTable = ({ data, open, setOpen, window, onFilter, onRecord }) => (
+const ActionsTable = ({ data, open, setOpen, onFilter, onRecord, onAllChanges }) => (
   <Table highlightOnHover verticalSpacing={6}>
     <Table.Thead>
       <Table.Tr>
@@ -122,7 +136,7 @@ const ActionsTable = ({ data, open, setOpen, window, onFilter, onRecord }) => (
                     <Text size="xs" c="dimmed" mb={4} ff="monospace" style={{ wordBreak: "break-all" }}>
                       {r.method} {r.path} · request id {r.request_id}
                     </Text>
-                    <RequestChanges row={r} window={window} onRecord={onRecord} />
+                    <RequestChanges row={r} onRecord={onRecord} onAll={() => onAllChanges(r)} />
                   </Paper>
                 </Table.Td>
               </Table.Tr>
@@ -181,7 +195,7 @@ const UserActivityTab = ({ f, version }) => {
       const out = { from: window.from, to: window.to };
       if (filters.q) out.q = filters.q;
       if (filters.user) out.actor = filters.user;
-      ["source", "tbl", "pk"].forEach((key) => {
+      ["source", "tbl", "pk", "request_id"].forEach((key) => {
         if (filters[key]) out[key] = filters[key];
       });
       return out;
@@ -281,7 +295,8 @@ const UserActivityTab = ({ f, version }) => {
           ) : view === "changes" ? (
             <ChangesTable data={data} onFilter={filter} onRecord={openRecord} />
           ) : (
-            <ActionsTable data={data} open={open} setOpen={setOpen} window={window} onFilter={setFilter} onRecord={openRecord} />
+            <ActionsTable data={data} open={open} setOpen={setOpen} onFilter={setFilter} onRecord={openRecord}
+              onAllChanges={(r) => update({ view: "changes", request_id: r.request_id })} />
           )}
           {data.count > PAGE_SIZE && (
             <Pagination value={page} total={Math.ceil(data.count / PAGE_SIZE)}

@@ -52,6 +52,16 @@ def link(prev_hash, row):
     return hashlib.sha256((prev_hash + canonical(row)).encode()).hexdigest()
 
 
+def clip(model, values):
+    """Cut text values to the model's column lengths, in place."""
+    for field in model._meta.fields:
+        limit = getattr(field, "max_length", None)
+        value = values.get(field.name)
+        if limit and isinstance(value, str) and len(value) > limit:
+            values[field.name] = value[:limit]
+    return values
+
+
 class AuditStagingSource:
     kind = "audit"
     name = "audit"
@@ -74,6 +84,7 @@ class AuditStagingSource:
         for row in rows:
             row["staging_id"] = row.pop("id")
             row["record_pk"] = row.pop("pk")
+            clip(AuditChange, row)  # a psql session can set any length; one long value must not stall the copy
             if isinstance(row["changes"], str):  # Django turns off psycopg2's jsonb decoding
                 row["changes"] = json.loads(row["changes"])
         return rows, {}
@@ -136,12 +147,37 @@ def verify_chain(since_id=None, sample=200):
     if bad is not None:
         return bad
     if since_id:
-        older_ids = list(qs.filter(id__lte=since_id).values_list("id", flat=True))
-        for row_id in sorted(random.sample(older_ids, min(sample, len(older_ids)))):
-            row = qs.get(id=row_id)
-            before = qs.filter(id__lt=row_id).values_list("hash", flat=True).last()
+        lowest = qs.values_list("id", flat=True).first()
+        picked = set()
+        for _ in range(sample if lowest is not None and lowest <= since_id else 0):
+            row = qs.filter(id__gte=random.randint(lowest, since_id)).first()
+            if row is None or row.id in picked:
+                continue
+            picked.add(row.id)
+            before = qs.filter(id__lt=row.id).values_list("hash", flat=True).last()
             if _first_bad([row], before) is not None:
-                return row_id
+                return row.id
+    return None
+
+
+def check_seals():
+    """Compare each daily seal with the rows it sealed. Returns the first day (ISO date)
+    that no longer matches, or None. Days already archived are skipped.
+
+    This is what catches an edit followed by recomputing every later hash: the chain
+    then checks out, but the sealed last row's hash (also in that day's email) changed."""
+    from ..models import AuditSeal
+
+    lowest = AuditChange.objects.using(DB).order_by("id").values_list("id", flat=True).first()
+    if lowest is None:
+        return None
+    for seal in AuditSeal.objects.using(DB).exclude(last_id=None).order_by("day"):
+        if seal.first_id is not None and seal.first_id < lowest:
+            continue  # moved to the NAS
+        sealed = AuditChange.objects.using(DB).filter(id__gte=seal.first_id, id__lte=seal.last_id)
+        last_hash = sealed.filter(id=seal.last_id).values_list("hash", flat=True).first()
+        if last_hash != seal.hash or sealed.count() != seal.count:
+            return seal.day.isoformat()
     return None
 
 
@@ -172,7 +208,8 @@ def seal_day(day, send=None):
     rows = AuditChange.objects.using(DB).filter(at__gte=start, at__lt=end).order_by("id")
     first = rows.values_list("id", flat=True).first()
     last = rows.values_list("id", "hash").last()
-    seal.count = rows.count()
+    # Counted by id range, the way check_seals() recounts it later.
+    seal.count = AuditChange.objects.using(DB).filter(id__gte=first, id__lte=last[0]).count() if last else 0
     seal.first_id = first
     seal.last_id = last[0] if last else None
     # No changes that day: the chain head as it stood at the end of the day.
@@ -256,20 +293,78 @@ def archive_due(now, free_bytes=None):
     return due
 
 
-def _dest_ready(dest, timeout=10):
-    """Whether the archive folder exists and is writable. Checked in a child process
-    that is abandoned if it hangs: a dead network share blocks even a stat."""
+# The NAS copy runs in a child process the collector can abandon: a dead network
+# mount blocks any process touching it, and the collector must keep collecting.
+# It never overwrites: a name already taken gets -part2, -part3... It flushes each
+# file and the folder to disk, reads the file back, and prints what it wrote.
+_COPY_SCRIPT = r"""
+import hashlib, json, os, shutil, sys
+dest, tag, plan = sys.argv[1], sys.argv[2], json.loads(sys.argv[3])
+if not (os.path.isdir(dest) and os.access(dest, os.W_OK)):
+    print(json.dumps({"error": "Archive folder not available: " + dest})); sys.exit(0)
+def free(stem, ext):
+    n = 1
+    while True:
+        name = stem + ("" if n == 1 else "-part%d" % n) + ext
+        if not os.path.exists(os.path.join(dest, name)):
+            return name
+        n += 1
+def put(name, data=None, src=None):
+    tmp = os.path.join(dest, "." + name + ".tmp")
+    if src:
+        shutil.copyfile(src, tmp)
+    else:
+        with open(tmp, "w") as f:
+            f.write(data)
+    with open(tmp, "rb") as f:
+        os.fsync(f.fileno())
+    os.rename(tmp, os.path.join(dest, name))
+    with open(os.path.join(dest, name), "rb") as f:
+        return hashlib.sha256(f.read()).hexdigest()
+out = {}
+for item in plan["files"]:
+    name = free(item["stem"], ".jsonl.gz")
+    got = put(name, src=item["src"])
+    if got != item["sha256"]:
+        print(json.dumps({"error": name + ": read back a different file"})); sys.exit(0)
+    put(name + ".sha256", data=got + "  " + name + "\n")
+    out[item["stem"]] = name
+if plan.get("chain"):
+    put(free("chain-" + tag, ".txt"), data=plan["chain"])
+fd = os.open(dest, os.O_RDONLY)
+try:
+    os.fsync(fd)
+finally:
+    os.close(fd)
+print(json.dumps({"written": out}))
+"""
+
+
+def _copy_command(dest, tag, plan):
+    import sys
+
+    return [sys.executable, "-I", "-c", _COPY_SCRIPT, dest, tag, json.dumps(plan)]
+
+
+def _copy_to_archive(dest, tag, plan, timeout):
+    """Run the copy child; returns (written names, error)."""
     import subprocess
 
     try:
-        proc = subprocess.Popen(["test", "-d", dest, "-a", "-w", dest])
-    except OSError:
-        return False
+        proc = subprocess.Popen(_copy_command(dest, tag, plan), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                text=True)
+    except OSError as exc:
+        return None, f"Could not start the archive copy: {exc}"
     try:
-        return proc.wait(timeout=timeout) == 0
+        out, err = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
         proc.kill()  # not waited for: a process stuck on a dead mount cannot be reaped
-        return False
+        return None, f"Archive copy did not finish in {timeout} s (is the NAS share responding?)"
+    try:
+        result = json.loads(out.strip().splitlines()[-1])
+    except (ValueError, IndexError):
+        return None, f"Archive copy failed: {(err or out).strip()[-300:]}"
+    return result.get("written"), result.get("error", "")
 
 
 def _write_gz(path, lines):
@@ -306,10 +401,31 @@ def _action_line(row):
                        "request_id": row.request_id}, sort_keys=True, separators=(",", ":"))
 
 
+def _chain_prefix_ids(end):
+    """AuditChange ids to archive for a month ending at `end`: every row before the first
+    row stamped at or after `end`. A gapless prefix of the chain, so the rows left still
+    link up; a late-committing row of the month waits for the next month's archive."""
+    qs = AuditChange.objects.using(DB)
+    first_later = qs.filter(at__gte=end).order_by("id").values_list("id", flat=True).first()
+    if first_later is not None:
+        qs = qs.filter(id__lt=first_later)
+    return list(qs.order_by("id").values_list("id", flat=True))
+
+
+def _delete_ids(model, ids):
+    for i in range(0, len(ids), 5000):
+        model.objects.using(DB).filter(id__in=ids[i:i + 5000]).delete()
+
+
 def archive_month(year, month, dest=None):
-    """Write one IST month of AuditChange and UserAction rows to the archive folder,
-    read the files back and check them, and only then delete the rows."""
-    import os
+    """Move one IST month of AuditChange and UserAction rows to the archive folder.
+
+    Files are written and checked on this server, copied to the NAS by a child
+    process (flushed to disk, read back, never overwriting), and only then are the
+    rows deleted, all in one transaction.
+    """
+    import shutil
+    import tempfile
     from pathlib import Path
 
     from django.conf import settings
@@ -317,38 +433,52 @@ def archive_month(year, month, dest=None):
     from ..models import UserAction
 
     dest = dest or settings.AUDIT_ARCHIVE_DIR
-    if not _dest_ready(dest):
-        return {"written": False, "deleted": 0, "error": f"Archive folder not available: {dest}"}
-    start, end = _month_bounds(year, month)
-    changes = AuditChange.objects.using(DB).filter(at__gte=start, at__lt=end).order_by("id")
-    actions = UserAction.objects.using(DB).filter(ts__gte=start, ts__lt=end).order_by("id")
+    _, end = _month_bounds(year, month)
+    start, _ = _month_bounds(year, month)
     tag = f"{year:04d}-{month:02d}"
-    folder = Path(dest)
+    change_ids = _chain_prefix_ids(end)
+    action_ids = list(UserAction.objects.using(DB).filter(ts__gte=start, ts__lt=end)
+                      .order_by("id").values_list("id", flat=True))
+    work = Path(tempfile.mkdtemp(prefix="fusion-audit-"))
     try:
-        change_ids = list(changes.values_list("id", flat=True))
-        action_ids = list(actions.values_list("id", flat=True))
-        for name, qs, line, ids in ((f"fusion-audit-{tag}.jsonl.gz", changes, _audit_line, change_ids),
-                                    (f"user-actions-{tag}.jsonl.gz", actions, _action_line, action_ids)):
-            final, tmp = folder / name, folder / f".{name}.tmp"
-            written = _write_gz(tmp, (line(r) for r in qs.filter(id__in=ids).iterator(chunk_size=2000)))
-            digest = _verify_gz(tmp, len(ids))
+        files = []
+        for stem, model, line, ids in ((f"fusion-audit-{tag}", AuditChange, _audit_line, change_ids),
+                                       (f"user-actions-{tag}", UserAction, _action_line, action_ids)):
+            if not ids:
+                continue
+            path = work / f"{stem}.jsonl.gz"
+            rows = (r for i in range(0, len(ids), 2000)
+                    for r in model.objects.using(DB).filter(id__in=ids[i:i + 2000]).order_by("id"))
+            written = _write_gz(path, (line(r) for r in rows))
             if written != len(ids):
-                raise ValueError(f"{name}: {written} rows written, {len(ids)} expected")
-            os.replace(tmp, final)
-            (folder / f"{name}.sha256").write_text(f"{digest}  {name}\n")
-        first = changes.filter(id__in=change_ids).values_list("id", "prev_hash").first()
-        last = changes.filter(id__in=change_ids).values_list("id", "hash").last()
-        (folder / f"chain-{tag}.txt").write_text(
-            f"first id: {first[0] if first else '-'}\nfirst prev_hash: {first[1] if first else '-'}\n"
-            f"last id: {last[0] if last else '-'}\nlast hash: {last[1] if last else '-'}\n")
+                raise ValueError(f"{path.name}: {written} rows written, {len(ids)} expected")
+            files.append({"stem": stem, "src": str(path), "sha256": _verify_gz(path, len(ids))})
+        chain = ""
+        if change_ids:
+            first = AuditChange.objects.using(DB).values_list("id", "prev_hash").get(id=change_ids[0])
+            last = AuditChange.objects.using(DB).values_list("id", "hash").get(id=change_ids[-1])
+            chain = (f"month: {tag}\nfirst id: {first[0]}\nfirst prev_hash: {first[1] or '-'}\n"
+                     f"last id: {last[0]}\nlast hash: {last[1]}\n")
+        if not files:
+            return {"written": True, "deleted": 0, "error": ""}
+        written, error = _copy_to_archive(dest, tag, {"files": files, "chain": chain},
+                                          getattr(settings, "AUDIT_ARCHIVE_TIMEOUT", 600))
     except Exception as exc:
         logger.exception("Audit archive of %s failed; nothing deleted", tag)
         return {"written": False, "deleted": 0, "error": f"{type(exc).__name__}: {exc}"[:300]}
-    deleted = 0
-    for model, ids in ((AuditChange, change_ids), (UserAction, action_ids)):
-        for i in range(0, len(ids), 5000):
-            deleted += model.objects.using(DB).filter(id__in=ids[i:i + 5000]).delete()[0]
-    return {"written": True, "deleted": deleted, "error": ""}
+    finally:
+        shutil.rmtree(work, ignore_errors=True)
+    if error or not written:
+        return {"written": False, "deleted": 0, "error": error or "Archive copy wrote nothing"}
+    try:
+        with transaction.atomic(using=DB):
+            _delete_ids(AuditChange, change_ids)
+            _delete_ids(UserAction, action_ids)
+    except Exception as exc:
+        logger.exception("Audit archive of %s: files written, rows not deleted", tag)
+        return {"written": True, "deleted": 0,
+                "error": f"Archived to the NAS but rows not removed here: {type(exc).__name__}: {exc}"[:300]}
+    return {"written": True, "deleted": len(change_ids) + len(action_ids), "error": ""}
 
 
 _SUPPRESSED = None
@@ -392,6 +522,35 @@ def _uncovered():
     return uncovered()
 
 
+def _installed():
+    """Whether the trigger is in place: staging and exclude tables exist and some table carries it."""
+    conn = connections["default"]
+    if conn.vendor != "postgresql":
+        return False
+    with conn.cursor() as cursor:
+        cursor.execute("SELECT to_regclass('fusion_audit_staging') IS NOT NULL "
+                       "AND to_regclass('fusion_audit_exclude') IS NOT NULL "
+                       "AND EXISTS (SELECT 1 FROM pg_trigger WHERE tgname = 'fusion_audit_trg')")
+        return bool(cursor.fetchone()[0])
+
+
+def _staging_backlog():
+    """(rows waiting to be copied, age in seconds of the oldest)."""
+    conn = connections["default"]
+    if conn.vendor != "postgresql":
+        return 0, None
+    with conn.cursor() as cursor:
+        cursor.execute("SELECT to_regclass('fusion_audit_staging') IS NOT NULL")
+        if not cursor.fetchone()[0]:
+            return 0, None
+        cursor.execute("SELECT count(*), extract(epoch FROM clock_timestamp() - min(at)) FROM fusion_audit_staging")
+        count, age = cursor.fetchone()
+        return count, (int(age) if age is not None else None)
+
+
+BACKLOG_WARN_SECONDS = 600
+
+
 def _state(name):
     from ..models import CollectorState
 
@@ -406,9 +565,15 @@ def audit_health():
     from ..models import AuditSeal
 
     warn = []
-    health = {"table_bytes": None, "uncovered": [], "chain_broken_at": None, "last_seal": None,
+    health = {"installed": None, "backlog": {"rows": 0, "oldest_seconds": None}, "table_bytes": None,
+              "uncovered": [], "chain_broken_at": None, "seal_broken": None, "last_seal": None,
               "archive_error": "", "suppressed": 0, "warn": warn}
-    for key, probe in (("table_bytes", _table_bytes), ("uncovered", _uncovered)):
+    try:
+        rows, oldest = _staging_backlog()
+        health["backlog"] = {"rows": rows, "oldest_seconds": oldest}
+    except Exception:
+        logger.exception("Audit health probe failed: backlog")
+    for key, probe in (("installed", _installed), ("table_bytes", _table_bytes), ("uncovered", _uncovered)):
         try:
             health[key] = probe()
         except Exception:
@@ -417,7 +582,9 @@ def audit_health():
         free = _free_bytes()
     except Exception:
         free = None
-    health["chain_broken_at"] = _state("audit_chain").get("broken_at")
+    chain_state = _state("audit_chain")
+    health["chain_broken_at"] = chain_state.get("broken_at")
+    health["seal_broken"] = chain_state.get("seal_broken")
     health["archive_error"] = _state("audit_archive").get("error", "")
     health["suppressed"] = _state("journal_suppressed").get("count", 0)
     seal = AuditSeal.objects.using(DB).order_by("-day").first()
@@ -425,6 +592,15 @@ def audit_health():
         health["last_seal"] = {"day": seal.day.isoformat(), "emailed": bool(seal.emailed_at),
                                "error": seal.email_error}
     gb = 1024 ** 3
+    if health["seal_broken"]:
+        day = datetime.date.fromisoformat(health["seal_broken"]).strftime("%d-%m-%Y")
+        warn.append(f"Audit rows for {day} no longer match that day's seal: they were changed after sealing")
+    if health["installed"] is False:
+        warn.append("Audit not installed: no database changes are being recorded (run manage.py audit_install)")
+    backlog = health["backlog"]
+    if backlog["oldest_seconds"] is not None and backlog["oldest_seconds"] > BACKLOG_WARN_SECONDS:
+        warn.append(f"{backlog['rows']} changes waiting to be copied, oldest {backlog['oldest_seconds'] // 60} min "
+                    "(is the log collector failing? see its journal)")
     if health["chain_broken_at"]:
         warn.append(f"Audit chain broken at row {health['chain_broken_at']}: rows were changed or removed")
     if health["uncovered"]:

@@ -35,6 +35,11 @@ const ChangeList = ({ rows, onRecord, showSource = false, showTime = false }) =>
                 <Text span c="green.8" fw={600}>{auditValue(c.new)}</Text>
               </Text>
             ))}
+            {(row.op === "I" || row.op === "D") && row.changes.length > 0 && (
+              <Text size="xs" c={row.op === "D" ? "red.7" : undefined} style={{ wordBreak: "break-word" }}>
+                {row.changes.map((c) => `${c.label}: ${auditValue(row.op === "D" ? c.old : c.new)}`).join(" · ")}
+              </Text>
+            )}
             {showSource && <Text size="xs" c="dimmed">{row.source_text}</Text>}
           </Stack>
         </Group>

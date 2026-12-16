@@ -7,6 +7,7 @@ import json
 
 from django.db import connection
 from django.test import TestCase, tag
+from django.utils import timezone
 
 from ..logs.audit_source import AuditStagingSource, canonical, store_audit_rows, verify_chain
 from ..logs.ingest import ingest_events
@@ -110,6 +111,23 @@ class AuditCopyTests(TestCase):
         first = self.chain()[0]
         self.assertEqual((first.tbl, first.op, first.record_pk, first.changes, first.actor, first.app),
                          ("examination_student_grades", "U", "1", {"grade": ["B", "A"]}, "fac1", "fusion_web"))
+
+    def test_overlong_values_from_psql_are_clipped_not_stuck(self):
+        with connection.cursor() as c:
+            c.execute("INSERT INTO fusion_audit_staging (at, tbl, op, pk, changes, actor, role, request_id, app, "
+                      "db_user, txid) VALUES (clock_timestamp(), 't', 'U', %s, '{}', %s, %s, %s, 'psql', 'x', 1)",
+                      ["p" * 300, "a" * 300, "r" * 300, "q" * 300])
+        self.assertEqual(self.copy(), 1)
+        row = self.chain()[0]
+        self.assertEqual((len(row.record_pk), len(row.role), len(row.request_id)), (64, 100, 64))
+        self.assertIsNone(verify_chain())
+
+    def test_overlong_action_line_values_are_clipped(self):
+        ingest_events([{"source_cursor": "long1", "ts": timezone.now(), "app": "fusion", "level": "info",
+                        "logger": "applications.audit", "message": "write", "action": "write",
+                        "user": "u" * 400, "role": "r" * 400, "request_id": "q" * 400, "path": "/x/"}])
+        row = UserAction.objects.using("system_db").get(source_cursor="long1")
+        self.assertEqual((len(row.user), len(row.role), len(row.request_id)), (150, 100, 64))
 
     def test_copy_twice_stores_once(self):
         self.stage(3)

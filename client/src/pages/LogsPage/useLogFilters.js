@@ -29,6 +29,7 @@ export const FILTER_LABELS = {
   source: "Source",
   tbl: "Table",
   pk: "Record",
+  request_id: "Request",
 };
 
 // Click-to-filter fields: each holds a comma-separated list, and a row matching any value shows.

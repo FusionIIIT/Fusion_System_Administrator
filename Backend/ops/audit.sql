@@ -48,12 +48,28 @@ CREATE TABLE IF NOT EXISTS fusion_audit_exclude (
     pattern text PRIMARY KEY
 );
 
+-- Names checked against Fusion's models (2026-12-16); a new sensitive column needs a row here.
 INSERT INTO fusion_audit_mask (tbl, col, mode) VALUES
     ('auth_user', 'password', 'secret'),
     ('*', 'aadhar_number', 'last4'),
     ('*', 'passport_number', 'last4'),
     ('*', 'bank_account_no', 'last4'),
-    ('*', 'ifsc_code', 'last4')
+    ('*', 'ifsc_code', 'last4'),
+    -- academic_procedures: examiner bank details, assistantship claims
+    ('*', 'account_no', 'last4'),
+    ('*', 'bank_account', 'last4'),
+    ('*', 'pan_no', 'last4'),
+    ('*', 'iban_no', 'last4'),
+    -- globals password reset
+    ('*', 'otp_hash', 'secret'),
+    ('*', 'reset_token_hash', 'secret'),
+    -- review-invitation accept links and unguessable upload names
+    ('*', 'token', 'secret'),
+    ('*', 'file_token', 'secret'),
+    -- django-allauth
+    ('*', 'token_secret', 'secret'),
+    ('socialaccount_socialapp', 'secret', 'secret'),
+    ('account_emailconfirmation', 'key', 'secret')
 ON CONFLICT DO NOTHING;
 
 INSERT INTO fusion_audit_exclude (pattern) VALUES
@@ -114,6 +130,8 @@ DECLARE
     masks   jsonb;
     changes jsonb := '{}'::jsonb;
     rv      text;
+    pkv     text;
+    i       integer;
 BEGIN
     BEGIN
         IF TG_OP <> 'INSERT' THEN o := to_jsonb(OLD); END IF;
@@ -139,12 +157,21 @@ BEGIN
             RETURN NULL;
         END IF;
         rv := current_setting('fusion.role_verified', true);
+        -- The trigger's arguments are the table's primary-key columns (see attach_all);
+        -- a composite key is joined with commas.
+        IF TG_NARGS = 0 THEN
+            pkv := coalesce(n ->> 'id', o ->> 'id');
+        ELSE
+            FOR i IN 0 .. TG_NARGS - 1 LOOP
+                pkv := concat_ws(',', pkv, coalesce(n ->> TG_ARGV[i], o ->> TG_ARGV[i], ''));
+            END LOOP;
+        END IF;
         INSERT INTO fusion_audit_staging
             (at, tbl, op, pk, changes, actor, role, role_verified, request_id,
              app, db_user, client_addr, txid)
         VALUES (
             clock_timestamp(), TG_TABLE_NAME, left(TG_OP, 1),
-            coalesce(n ->> 'id', o ->> 'id'), changes,
+            left(pkv, 64), changes,
             NULLIF(current_setting('fusion.actor', true), ''),
             NULLIF(current_setting('fusion.role', true), ''),
             CASE rv WHEN 'true' THEN true WHEN 'false' THEN false END,

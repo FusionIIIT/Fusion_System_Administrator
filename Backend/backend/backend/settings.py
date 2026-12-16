@@ -232,6 +232,8 @@ DATABASE_ROUTERS = ["backend.routers.SystemDBRouter"]
 
 EMAIL_BACKEND = "django.core.mail.backends.smtp.EmailBackend"
 EMAIL_HOST = "smtp.gmail.com"
+# A stuck mail server must not freeze the log collector (nightly audit seal) or a request.
+EMAIL_TIMEOUT = env.int("EMAIL_TIMEOUT", default=30)
 EMAIL_PORT = env.int("EMAIL_PORT", default=587)
 EMAIL_USE_TLS = env.bool("EMAIL_USE_TLS", default=True)
 EMAIL_HOST_USER = env("EMAIL_HOST_USER")
@@ -336,6 +338,7 @@ AUDIT_SEAL_EMAIL = env("AUDIT_SEAL_EMAIL", default="")
 AUDIT_WARN_TABLE_BYTES = env.int("AUDIT_WARN_TABLE_BYTES", default=2 * 1024 ** 3)
 AUDIT_WARN_FREE_BYTES = env.int("AUDIT_WARN_FREE_BYTES", default=5 * 1024 ** 3)
 AUDIT_EARLY_ARCHIVE_FREE_BYTES = env.int("AUDIT_EARLY_ARCHIVE_FREE_BYTES", default=3 * 1024 ** 3)
+AUDIT_ARCHIVE_TIMEOUT = env.int("AUDIT_ARCHIVE_TIMEOUT", default=600)  # seconds for the NAS copy
 # The server's own addresses: Fusion's IAM bridge logs in from here, so they
 # are left out of per-IP login counts.
 LOGS_SERVER_IPS = env.list("LOGS_SERVER_IPS", default=["127.0.0.1", "172.27.16.216"])

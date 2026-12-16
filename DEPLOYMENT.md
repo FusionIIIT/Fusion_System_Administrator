@@ -210,8 +210,9 @@ exact values each write changed in the database. A trigger on every ERP table re
 changed values, so changes made outside the website (a `manage.py` command, `psql`, a
 script) are recorded too, marked "Outside the website" with the database user and address.
 Data is kept on this server for a year (`AUDIT_RETENTION_DAYS`, 365), then moved to the
-NAS. Each night at 23:55 IST a "seal" email records the day's count and chain hash; keep
-those emails, they prove the audit was not edited later.
+NAS. Just after midnight (from 00:10 IST) a "seal" email records the finished day's count
+and chain hash; keep those emails, they prove the audit was not edited later (see
+"Checking the audit" below).
 
 Order matters: Fusion and its client first, so writes arrive tagged with who made them.
 
@@ -233,7 +234,8 @@ Order matters: Fusion and its client first, so writes arrive tagged with who mad
    AUDIT_SEAL_EMAIL=<who receives the nightly seal email>
    AUDIT_ARCHIVE_DIR=/mnt/dell_backup/fusion-audit      # must exist on the NAS share
    ```
-   Optional: `AUDIT_RETENTION_DAYS` (365), `AUDIT_WARN_TABLE_BYTES` (2 GB),
+   Optional: `AUDIT_RETENTION_DAYS` (365), `AUDIT_ARCHIVE_TIMEOUT` (600 s for the NAS copy),
+   `EMAIL_TIMEOUT` (30 s), `AUDIT_WARN_TABLE_BYTES` (2 GB),
    `AUDIT_WARN_FREE_BYTES` (5 GB), `AUDIT_EARLY_ARCHIVE_FREE_BYTES` (3 GB: below this much
    free disk the oldest month goes to the NAS early). Nothing is deleted from this server
    until its archive file has been written to the NAS and read back.
@@ -244,15 +246,18 @@ Order matters: Fusion and its client first, so writes arrive tagged with who mad
    python manage.py audit_install
    # Audit installed. Newly covered: N table(s). Not covered: none.
    ```
-   Running it again is safe. A table busy for more than 5 seconds is skipped and listed
-   under "Not covered"; run it again later. Tables named in "Not covered" also show as an
+   Running it again is safe. A table busy for more than 5 seconds, or one this user does
+   not own, is skipped and listed under "Not covered"; fix that and run it again. Tables named in "Not covered" also show as an
    amber **Audit** pill on the Logs page.
 5. **After every Fusion migrate**, new tables need the trigger too. Add this line to
    `~/deploy.sh` (and its master copy `~/Desktop/deploy.sh`) right after Fusion's
    `migrate`:
    ```bash
-   (cd ~/Fusion_System_Administrator/Backend/backend && ~/Fusion_System_Administrator/venv/bin/python manage.py audit_install)
+   (cd ~/Fusion_System_Administrator/Backend/backend && ~/Fusion_System_Administrator/venv/bin/python manage.py audit_install) \
+     || echo "!!! audit_install failed: run it by hand (DEPLOYMENT.md, User activity audit)"
    ```
+   The `|| echo` matters: `deploy.sh` stops on any error, and an audit problem must not
+   leave Fusion half-deployed (migrated but not restarted).
 6. **journald must not drop the action lines.** A bulk upload logs many lines in a second;
    journald's default rate limit would drop some. Raise it:
    ```bash
@@ -265,6 +270,16 @@ Order matters: Fusion and its client first, so writes arrive tagged with who mad
    Logs → User activity. The write shows with your role, and opening the row shows the old
    and new values. Logs → User activity → Data changes lists it as "Website". The
    **Audit** pill turns green within a minute.
+
+**Checking the audit.** The collector rechecks the hash chain every hour and compares
+every kept day with its seal; a mismatch turns the Audit pill red. To check by hand, or to
+prove a day against its seal email (kept off this server, so it still counts if someone
+rewrote the database):
+```bash
+python manage.py audit_verify --full
+python manage.py audit_verify --day 15-12-2026 --hash <chain hash from that day's email>
+```
+It prints what matches and exits 1 on any mismatch.
 
 **After a database restore** (from the Backup page or by hand), run
 `python manage.py audit_install` again. Recorded history lives in `system_db` and is not

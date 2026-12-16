@@ -7,7 +7,7 @@ import logging
 
 from django.conf import settings
 from django.db import connections, transaction
-from django.db.utils import OperationalError
+from django.db.utils import DatabaseError
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +27,19 @@ SELECT t.table_name
 _HAS_TRIGGER = """
 SELECT 1 FROM pg_trigger
  WHERE tgname = %s AND tgrelid = quote_ident(%s)::regclass
+"""
+
+_TRIGGER_ARGS = """
+SELECT tgargs FROM pg_trigger
+ WHERE tgname = %s AND tgrelid = quote_ident(%s)::regclass
+"""
+
+_PRIMARY_KEY = """
+SELECT a.attname
+  FROM pg_index i
+  JOIN pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = ANY (i.indkey)
+ WHERE i.indrelid = quote_ident(%s)::regclass AND i.indisprimary
+ ORDER BY array_position(i.indkey::int2[], a.attnum)
 """
 
 
@@ -57,6 +70,49 @@ def _mask_bytea_columns(cursor):
     """)
 
 
+def _ident(name):
+    return '"' + name.replace('"', '""') + '"'
+
+
+def _literal(text):
+    return "'" + text.replace("'", "''") + "'"
+
+
+def _primary_key(cursor, table):
+    cursor.execute(_PRIMARY_KEY, [table])
+    return [r[0] for r in cursor.fetchall()]
+
+
+def _trigger_args(cursor, trigger, table):
+    """The row trigger's arguments, or None when the table has no such trigger."""
+    cursor.execute(_TRIGGER_ARGS, [trigger, table])
+    row = cursor.fetchone()
+    if row is None:
+        return None
+    raw = bytes(row[0] or b"")
+    return [a.decode() for a in raw.split(b"\x00") if a]
+
+
+def _attach(cursor, table, keys):
+    """Create (or re-create, when its key columns differ) both triggers on one table.
+    Returns True when anything was created."""
+    quoted = _ident(table)
+    added = False
+    if _trigger_args(cursor, ROW_TRIGGER, table) != keys:
+        cursor.execute(f"DROP TRIGGER IF EXISTS {ROW_TRIGGER} ON {quoted}")
+        args = ", ".join(_literal(k) for k in keys)
+        cursor.execute(
+            f"CREATE TRIGGER {ROW_TRIGGER} AFTER INSERT OR UPDATE OR DELETE ON {quoted} "
+            f"FOR EACH ROW EXECUTE PROCEDURE fusion_audit_fn({args})")
+        added = True
+    if not _has(cursor, TRUNCATE_TRIGGER, table):
+        cursor.execute(
+            f"CREATE TRIGGER {TRUNCATE_TRIGGER} AFTER TRUNCATE ON {quoted} "
+            "FOR EACH STATEMENT EXECUTE PROCEDURE fusion_audit_truncate_fn()")
+        added = True
+    return added
+
+
 def attach_all(using="default"):
     """Attach the audit triggers to every table that lacks them. Returns the tables newly attached.
 
@@ -72,21 +128,11 @@ def attach_all(using="default"):
         try:
             with transaction.atomic(using=using), conn.cursor() as cursor:
                 cursor.execute("SET LOCAL lock_timeout = '5s'")
-                quoted = conn.ops.quote_name(table)
-                added = False
-                if not _has(cursor, ROW_TRIGGER, table):
-                    cursor.execute(
-                        f"CREATE TRIGGER {ROW_TRIGGER} AFTER INSERT OR UPDATE OR DELETE ON {quoted} "
-                        "FOR EACH ROW EXECUTE PROCEDURE fusion_audit_fn()")
-                    added = True
-                if not _has(cursor, TRUNCATE_TRIGGER, table):
-                    cursor.execute(
-                        f"CREATE TRIGGER {TRUNCATE_TRIGGER} AFTER TRUNCATE ON {quoted} "
-                        "FOR EACH STATEMENT EXECUTE PROCEDURE fusion_audit_truncate_fn()")
-                    added = True
-                if added:
+                if _attach(cursor, table, _primary_key(cursor, table)):
                     newly.append(table)
-        except OperationalError as exc:
+        except DatabaseError as exc:
+            # A busy table (lock timeout) or one this user does not own: skip it,
+            # it stays in uncovered(), and carry on with the rest.
             logger.warning("Audit trigger not attached to %s: %s", table, exc)
     return newly
 
@@ -97,4 +143,7 @@ def uncovered(using="default"):
         cursor.execute("SELECT to_regclass('fusion_audit_exclude') IS NOT NULL")
         if not cursor.fetchone()[0]:
             return []
-        return [t for t in _candidates(cursor) if not _has(cursor, ROW_TRIGGER, t)]
+        cursor.execute(_CANDIDATES.replace(
+            "ORDER BY", "AND NOT EXISTS (SELECT 1 FROM pg_trigger g WHERE g.tgname = %s "
+            "AND g.tgrelid = quote_ident(t.table_name)::regclass)\n ORDER BY"), [ROW_TRIGGER])
+        return [r[0] for r in cursor.fetchall()]

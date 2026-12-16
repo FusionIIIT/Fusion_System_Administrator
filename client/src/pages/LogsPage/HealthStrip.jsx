@@ -17,7 +17,7 @@ const NIGHTLY = {
 // The data-change audit: red when the hash chain no longer matches, amber on any warning.
 const auditPill = (audit) => {
   if (!audit || !audit.warn) return { color: "gray", tip: "No audit check yet (the log collector records one every minute)." };
-  if (audit.chain_broken_at) return { color: "red", tip: audit.warn[0] };
+  if (audit.chain_broken_at || audit.seal_broken) return { color: "red", tip: audit.warn.join(" · ") };
   if (audit.warn.length) return { color: "yellow", tip: audit.warn.join(" · ") };
   const seal = audit.last_seal;
   return {
