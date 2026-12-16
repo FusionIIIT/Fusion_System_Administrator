@@ -6,7 +6,7 @@ import { cancelFacultyStatus } from "../../api/FacultyStatus";
 import { errorMessage, upcomingText } from "./status";
 
 /** The next scheduled change, with a two-step Cancel. */
-const UpcomingNote = ({ upcoming, onCancelled }) => {
+const UpcomingNote = ({ upcoming, onCancelled, prefix = true }) => {
   const [asking, setAsking] = useState(false);
   const [busy, setBusy] = useState(false);
   if (!upcoming) return null;
@@ -27,8 +27,9 @@ const UpcomingNote = ({ upcoming, onCancelled }) => {
 
   return (
     <Group gap={6} wrap="nowrap" onClick={(e) => e.stopPropagation()}>
-      <Text size="xs" c="orange.8">
-        Upcoming: {upcomingText(upcoming)}
+      <Text size="xs" c="orange.8" style={{ whiteSpace: "nowrap" }}>
+        {prefix ? "Upcoming: " : ""}
+        {upcomingText(upcoming)}
       </Text>
       {asking ? (
         <>

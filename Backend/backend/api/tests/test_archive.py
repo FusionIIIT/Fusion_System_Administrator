@@ -67,7 +67,10 @@ class ArchiveTests(TestCase):
         GlobalsFaculty.objects.create(id=GlobalsExtrainfo.objects.get(user=prof))
         GlobalsExtrainfo.objects.filter(user=prof).update(user_status="ALUMNI")
         AuthUser.objects.filter(pk=prof.pk).update(is_active=False)
-        row = archive.list_people("faculty", archived=True)["results"][0]
+        listing = archive.list_people("faculty", archived=True)
+        self.assertEqual(listing["options"][0], {"value": "IN_SERVICE", "label": "In Service"})
+        self.assertNotIn("options", archive.list_people("student"))
+        row = listing["results"][0]
         self.assertEqual((row["username"], row["status"], row["erp_status"], row["can_login"]),
                          (prof.username, "NOT_RECORDED", "ALUMNI", False))
         result = archive.restore_users([prof.username], "faculty", "operator")

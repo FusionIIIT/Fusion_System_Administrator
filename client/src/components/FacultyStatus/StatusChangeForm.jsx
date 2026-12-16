@@ -22,13 +22,13 @@ const parseTypedDate = (value) => {
 const toApiDate = (date) => (date ? dayjs(date).format("YYYY-MM-DD") : null);
 
 export const StatusBadge = ({ status, label }) => (
-  <Badge color={badgeColor(status)} variant="light" radius="sm" tt="none">
+  <Badge color={badgeColor(status)} variant="light" radius="sm" tt="none" style={{ minWidth: "max-content" }}>
     {label}
   </Badge>
 );
 
 export const LoginBadge = ({ canLogin }) => (
-  <Badge color={canLogin ? "green" : "red"} variant="dot" radius="sm" tt="none">
+  <Badge color={canLogin ? "green" : "red"} variant="dot" radius="sm" tt="none" style={{ minWidth: "max-content" }}>
     {canLogin ? "Can log in" : "Cut"}
   </Badge>
 );

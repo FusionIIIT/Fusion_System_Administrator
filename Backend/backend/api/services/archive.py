@@ -111,7 +111,10 @@ def list_people(user_type, archived=False, filters=None):
             qs = qs.filter(id__sex__iexact=filters["gender"])
         rows = [_serialize_student(s) for s in qs]
 
-    return {"success": True, "results": rows, "count": len(rows)}
+    result = {"success": True, "results": rows, "count": len(rows)}
+    if user_type == "faculty":
+        result["options"] = faculty_status.status_options()
+    return result
 
 
 def _apply(usernames, user_type, action, new_status, active, operator):

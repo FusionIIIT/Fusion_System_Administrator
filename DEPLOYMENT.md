@@ -114,6 +114,34 @@ sudo systemctl restart fusion-sysadmin fusion-backup-scheduler   # if backend wa
 cd client && npm ci && npm run build            # if frontend was affected (+ rsync)
 ```
 
+### Faculty status decides login (one-time, with the deploy that adds it)
+
+From this change on, a faculty member's service status decides their Fusion login:
+only **In Service** and **On Lien** keep it; every other status cuts it
+(`auth_user.is_active = false`, `globals_extrainfo.user_status = 'ARCHIVED'`). Archive
+Faculty has a **Change status** button instead of Archive / Alumni; faculty are never
+marked alumni. A change dated in the future is applied on its date at **00:05 IST** by
+`fusion-backup-scheduler`, which also catches up once whenever it starts.
+
+1. Deploy as above. The tool's own table changed, so after the pull:
+   ```bash
+   cd ~/Fusion_System_Administrator/Backend/backend
+   python manage.py makemigrations api --merge --noinput   # the server keeps its own merge migrations
+   python manage.py migrate --database=system_db
+   sudo systemctl restart fusion-sysadmin fusion-backup-scheduler
+   ```
+   The migration marks every status already recorded on the Faculty Status page as
+   applied, so **nobody's login changes on deploy**.
+2. Check the scheduler ran the catch-up:
+   ```bash
+   sudo journalctl -u fusion-backup-scheduler -n 20 --no-pager | grep "Faculty status"
+   # Faculty status: 0 account(s) changed
+   ```
+3. Optional, once: faculty archived earlier as "Alumni" still carry `ALUMNI` in the ERP.
+   `2026-12-16-faculty-alumni-to-archived.sql` (kept with the other prod SQL) turns that
+   into `ARCHIVED`; login is not changed. It prints checks and waits for `COMMIT;`.
+   Until a real status is set they show as **Status not recorded** on Archive Faculty.
+
 ### Role history (one-time install, then after manual restores)
 
 The Role History page reads `sysadmin_role_history` in the ERP database. A trigger on
