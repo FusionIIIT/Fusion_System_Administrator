@@ -37,8 +37,8 @@ BACKUP_DIR.mkdir(parents=True, exist_ok=True)
 # This tool manages two PostgreSQL databases (see backend.routers.SystemDBRouter):
 #
 #   * "default"   — the main Fusion ERP database. Its name is environment-specific:
-#                   'fusionlab' in development and 'fusion_newui_prod' in production
-#                   (driven by DB_NAME in .env). This is the ONLY database we ever
+#                   'fusionlab' in development, 'fusion_prod_academic' in production
+#                   (formerly 'fusion_newui_prod'; driven by DB_NAME in .env). This is the ONLY database we ever
 #                   restore into.
 #   * "system_db" — this admin tool's own database (operator logins, backup/restore
 #                   history, schedules, health checks).
@@ -53,8 +53,9 @@ SYSTEM_DB_ALIAS = "system_db"
 # Aliases included when backing up "everything" (both databases).
 BACKUP_DB_ALIASES = (MAIN_DB_ALIAS, SYSTEM_DB_ALIAS)
 
-# Recognised names of the main ERP database across environments. A backup may only be
-# restored if its db_name is one of these — never the system database.
+# Earlier names of the main ERP database. A backup may be restored if its db_name is
+# the ERP database configured now (DB_NAME in .env, whatever it is called) or one of
+# these — never the system database.
 RESTORABLE_DB_NAMES = {"fusionlab", "fusion_newui_prod"}
 
 
@@ -90,12 +91,13 @@ def _alias_for_db_name(db_name):
 def _is_restorable(db_name):
     """Whether a backup of ``db_name`` may be restored.
 
-    Only the main Fusion ERP database (fusionlab / fusion_newui_prod) is restorable.
-    The system database is explicitly excluded — see the note above.
+    Only the main Fusion ERP database is restorable: the one configured now, or a
+    backup taken under one of its earlier names. The system database is explicitly
+    excluded — see the note above.
     """
     if db_name == _db_name_for_alias(SYSTEM_DB_ALIAS):
         return False
-    return db_name in RESTORABLE_DB_NAMES
+    return db_name == _db_name_for_alias(MAIN_DB_ALIAS) or db_name in RESTORABLE_DB_NAMES
 
 
 # Dump files are named "<db_name>__<YYYY-MM-DD_HH-MM-SS>__<uuid>.dump" so they are
