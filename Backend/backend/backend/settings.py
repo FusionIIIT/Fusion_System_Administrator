@@ -328,6 +328,14 @@ LOGS_NGINX_JSON_PATH = env("LOGS_NGINX_JSON_PATH", default="/var/log/nginx/fusio
 # The nightly ERP backup cron job (~/db_backup.sh) writes its runs here.
 LOGS_NIGHTLY_BACKUP_LOG = env("LOGS_NIGHTLY_BACKUP_LOG", default="/home/fusion/db_backups/backup.log")
 LOGS_RETENTION_DAYS = env.int("LOGS_RETENTION_DAYS", default=30)
+
+# User activity / data-change audit (api/logs/audit_source.py, ops/audit.sql).
+AUDIT_RETENTION_DAYS = env.int("AUDIT_RETENTION_DAYS", default=365)
+AUDIT_ARCHIVE_DIR = env("AUDIT_ARCHIVE_DIR", default="/mnt/dell_backup/fusion-audit")
+AUDIT_SEAL_EMAIL = env("AUDIT_SEAL_EMAIL", default="")
+AUDIT_WARN_TABLE_BYTES = env.int("AUDIT_WARN_TABLE_BYTES", default=2 * 1024 ** 3)
+AUDIT_WARN_FREE_BYTES = env.int("AUDIT_WARN_FREE_BYTES", default=5 * 1024 ** 3)
+AUDIT_EARLY_ARCHIVE_FREE_BYTES = env.int("AUDIT_EARLY_ARCHIVE_FREE_BYTES", default=3 * 1024 ** 3)
 # The server's own addresses: Fusion's IAM bridge logs in from here, so they
 # are left out of per-IP login counts.
 LOGS_SERVER_IPS = env.list("LOGS_SERVER_IPS", default=["127.0.0.1", "172.27.16.216"])

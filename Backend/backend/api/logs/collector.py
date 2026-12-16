@@ -10,8 +10,9 @@ import logging
 from django.conf import settings
 from django.utils import timezone
 
-from ..models import CollectorState, HealthSnapshot, LogEvent, RequestLog
+from ..models import AuditChange, AuditSeal, CollectorState, HealthSnapshot, LogEvent, RequestLog
 from . import probes
+from . import audit_source
 from .audit_source import AuditStagingSource, store_audit_rows
 from .ingest import ingest_events, ingest_requests
 from .parse import parse_journal_entry, parse_nginx_line
@@ -25,6 +26,8 @@ HEALTH_EVERY = datetime.timedelta(seconds=60)
 PURGE_EVERY = datetime.timedelta(hours=1)
 PURGE_BATCH = 5000
 MAX_BACKOFF = 300
+AUDIT_CHECK_EVERY = datetime.timedelta(hours=1)
+SEAL_AT = datetime.time(23, 55)  # IST
 
 
 def build_sources():
@@ -42,6 +45,9 @@ class Collector:
         self._last_health = None
         self._last_purge = None
         self._failures = {}  # source name -> (count, retry_after)
+        self._last_audit_check = None
+        self._sealed_day = None
+        self._archived_day = None
 
     def run_once(self):
         now = self.now()
@@ -54,6 +60,70 @@ class Collector:
         if self._last_purge is None or now - self._last_purge >= PURGE_EVERY:
             self._last_purge = now
             self.purge()
+        if self._last_audit_check is None or now - self._last_audit_check >= AUDIT_CHECK_EVERY:
+            self._last_audit_check = now
+            self._guard("audit chain check", self.verify_audit)
+            self._guard("journald suppressed count", self.count_suppressed)
+        self._guard("audit seal", self.seal_if_due)
+        self._guard("audit archive", self.archive_if_due)
+
+    def _guard(self, what, func):
+        try:
+            func()
+        except Exception:
+            logger.exception("Audit task failed: %s", what)
+
+    def _save_state(self, name, position):
+        CollectorState.objects.using(DB).update_or_create(name=name, defaults={"position": position})
+
+    def verify_audit(self):
+        """Recheck new audit rows (and a sample of old ones); a break stays flagged."""
+        state = CollectorState.objects.using(DB).filter(name="audit_chain").first()
+        position = dict(state.position) if state else {}
+        bad = audit_source.verify_chain(since_id=position.get("verified_id"))
+        if bad is not None:
+            position["broken_at"] = position.get("broken_at") or bad
+        else:
+            latest = AuditChange.objects.using(DB).order_by("-id").values_list("id", flat=True).first()
+            if latest:
+                position["verified_id"] = latest
+        self._save_state("audit_chain", position)
+
+    def count_suppressed(self):
+        self._save_state("journal_suppressed", {"count": audit_source.suppressed_count(self.unit_runner)})
+
+    def seal_if_due(self):
+        """After 23:55 IST, seal and email the day once; also any unsealed yesterday."""
+        now = self.now().astimezone(probes.IST)
+        today = now.date()
+        if self._sealed_day == today:
+            return
+        yesterday = today - datetime.timedelta(days=1)
+        if not AuditSeal.objects.using(DB).filter(day=yesterday).exists() and \
+                AuditChange.objects.using(DB).exists():
+            audit_source.seal_day(yesterday)
+        if now.time() >= SEAL_AT:
+            audit_source.seal_day(today)
+            self._sealed_day = today
+
+    def archive_if_due(self):
+        """Once a day: move months past AUDIT_RETENTION_DAYS (earlier when the disk is short)."""
+        now = self.now()
+        today = now.astimezone(probes.IST).date()
+        if self._archived_day == today:
+            return
+        self._archived_day = today
+        try:
+            free = probes.disk()[0]
+        except Exception:
+            free = None
+        errors = []
+        for year, month in audit_source.archive_due(now, free):
+            result = audit_source.archive_month(year, month)
+            if result["error"]:
+                errors.append(f"{year}-{month:02d}: {result['error']}")
+                break  # keep months in order: never archive a later month past a failed one
+        self._save_state("audit_archive", {"error": "; ".join(errors), "at": now.isoformat()})
 
     def _read_source(self, source, now):
         count, retry_after = self._failures.get(source.name, (0, None))
@@ -101,6 +171,10 @@ class Collector:
             values["nightly_backup_at"], values["nightly_backup_state"] = nightly["at"], nightly["state"]
         except Exception:
             logger.exception("Health probe failed: nightly backup")
+        try:
+            values["audit"] = audit_source.audit_health()
+        except Exception:
+            logger.exception("Health probe failed: audit")
         return HealthSnapshot.objects.using(DB).create(**values)
 
     def purge(self):
