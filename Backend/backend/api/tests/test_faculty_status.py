@@ -173,3 +173,22 @@ class FacultyStatusApiTests(APITestCase):
     def test_history_requires_username(self):
         self.login(staff=True)
         self.assertEqual(self.client.get(reverse("faculty-status-history")).status_code, 400)
+
+
+class MigrationTests(TestCase):
+    databases = {"default", "system_db"}
+
+    def test_existing_rows_marked_applied(self):
+        import importlib
+
+        from django.apps import apps
+
+        for name in ("a1", "a2"):
+            FacultyStatusChange.objects.create(username=name, status="ON_LIEN",
+                                               effective_from="2026-07-01", applied_at=None)
+        migration = importlib.import_module("api.migrations.0013_facultystatuschange_applied_at")
+        migration.mark_existing_applied(apps, None)
+        for row in FacultyStatusChange.objects.all():
+            self.assertIsNotNone(row.applied_at)
+            self.assertEqual(row.applied_at, row.created_at)
+            self.assertIsNone(row.cancelled_at)

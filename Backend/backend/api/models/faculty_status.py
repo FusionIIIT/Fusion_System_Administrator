@@ -23,9 +23,11 @@ STATUS_CHOICES = [
 class FacultyStatusChange(models.Model):
     """One recorded change of a faculty member's service status.
 
-    A record only: it never changes the ERP account (user_status, login,
-    roles). The current status is the most recently recorded row; a faculty
-    member with no rows is In Service.
+    The status decides login (only In Service and On Lien keep it). A change
+    is applied to the ERP account once its date has come (``applied_at``);
+    an upcoming change can be cancelled before then (``cancelled_at``). The
+    current status is the latest due, uncancelled change by effective date;
+    a faculty member with none is In Service.
     """
 
     username = models.CharField(max_length=150, db_index=True)
@@ -35,6 +37,9 @@ class FacultyStatusChange(models.Model):
     remarks = models.CharField(max_length=255, blank=True, default="")
     changed_by = models.CharField(max_length=150, blank=True, default="")
     created_at = models.DateTimeField(auto_now_add=True)
+    applied_at = models.DateTimeField(null=True, blank=True)
+    cancelled_at = models.DateTimeField(null=True, blank=True)
+    cancelled_by = models.CharField(max_length=150, blank=True, default="")
 
     class Meta:
         managed = True
