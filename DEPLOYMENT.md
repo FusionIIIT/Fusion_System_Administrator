@@ -322,6 +322,51 @@ It prints what matches and exits 1 on any mismatch.
 `python manage.py audit_install` again. Recorded history lives in `system_db` and is not
 touched by an ERP restore.
 
+### Renaming the prod databases
+
+The ERP database `fusion_newui_prod` becomes `fusion_prod_academic` and the System Admin
+database `fusion_system_db` becomes `fusion_prod_sysadmin`. Postgres renames a database in
+place (no copy, no data change), but nobody may be connected while it does, so Fusion and
+System Admin are down for a few minutes.
+
+1. **Before the downtime**, deploy the System Admin version that has
+   `rename_database_refs` (it changes nothing by itself). Then list every file that names
+   the old databases. This only reads:
+   ```bash
+   sudo grep -rIl --exclude-dir={node_modules,.git,venv,dist,backups,__pycache__} \
+     -e fusion_newui_prod -e fusion_system_db \
+     ~ /etc/systemd/system /etc/nginx /etc/cron.d /etc/postgresql 2>/dev/null
+   crontab -l | grep -n -e fusion_newui_prod -e fusion_system_db
+   sudo crontab -l | grep -n -e fusion_newui_prod -e fusion_system_db
+   ```
+   Expect at least System Admin's `.env` (`DB_NAME`, `SYSTEM_DB_NAME`), Fusion's database
+   settings, and `~/db_backup.sh` (the nightly NAS dump). Each one gets the new name in
+   step 4.
+2. **Stop everything that connects**: the Fusion backend, `fusion-sysadmin`,
+   `fusion-backup-scheduler`, `fusion-log-collector`, and make sure no `pg_dump` is running.
+3. **Rename**: open `sudo -u postgres psql -d postgres` (not the database being renamed) and
+   paste `sql/2026-12-16-rename-prod-databases.sql`. It refuses while anyone is still
+   connected and lists who. On `ALL OK`, type `COMMIT;`.
+4. **Point the config at the new names**: copy each file from step 1 to `<file>.bak-rename`
+   first, then replace the names in it.
+5. **Start** the services again, then move the backup history to the new names (a dry run
+   first):
+   ```bash
+   python manage.py rename_database_refs --from fusion_newui_prod --to fusion_prod_academic
+   python manage.py rename_database_refs --from fusion_newui_prod --to fusion_prod_academic --apply
+   python manage.py rename_database_refs --from fusion_system_db --to fusion_prod_sysadmin --apply
+   ```
+   Without this, the Backups page splits the history in two and the saved schedule is
+   skipped (its database name is no longer configured). Old dump files stay where they
+   are; each backup row keeps its own file path.
+6. **Check**: log in to Fusion, open Backups (both databases listed under the new names,
+   old backups still there and restorable), run one manual backup, and check that the
+   scheduler log shows the schedule loaded.
+
+**To undo**: stop the services, rename back the same way (swap the names in the SQL file),
+put the `.bak-rename` files back, start the services, and run `rename_database_refs` with
+`--from` and `--to` swapped.
+
 ---
 
 ## First-time setup
