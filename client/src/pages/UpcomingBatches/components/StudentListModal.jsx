@@ -109,6 +109,7 @@ const StudentListModal = ({ opened, onClose, batch, config, onChanged }) => {
               <Table striped highlightOnHover verticalSpacing="sm" stickyHeader>
                 <Table.Thead>
                   <Table.Tr>
+                    <Table.Th w={60}>S.No.</Table.Th>
                     <Table.Th>Roll No.</Table.Th>
                     <Table.Th>Name</Table.Th>
                     <Table.Th>Branch</Table.Th>
@@ -119,8 +120,9 @@ const StudentListModal = ({ opened, onClose, batch, config, onChanged }) => {
                   </Table.Tr>
                 </Table.Thead>
                 <Table.Tbody>
-                  {filtered.map((s) => (
+                  {filtered.map((s, i) => (
                     <Table.Tr key={s.id}>
+                      <Table.Td>{i + 1}</Table.Td>
                       <Table.Td>{s.roll_number || "—"}</Table.Td>
                       <Table.Td fw={500}>{s.name}</Table.Td>
                       <Table.Td>

@@ -215,6 +215,7 @@ const ArchivePanel = ({ type, title, subtitle, columns, filterKeys }) => {
                       <Table.Th w={40}>
                         <Checkbox checked={allVisibleSelected} onChange={toggleAll} aria-label="Select all" />
                       </Table.Th>
+                      <Table.Th w={60}>S.No.</Table.Th>
                       {columns.map((c) => (
                         <Table.Th key={c.key}>{c.label}</Table.Th>
                       ))}
@@ -222,7 +223,7 @@ const ArchivePanel = ({ type, title, subtitle, columns, filterKeys }) => {
                     </Table.Tr>
                   </Table.Thead>
                   <Table.Tbody>
-                    {paged.map((r) => (
+                    {paged.map((r, i) => (
                       <Table.Tr key={r.username} bg={selected.includes(r.username) ? "var(--mantine-color-blue-0)" : undefined}>
                         <Table.Td>
                           <Checkbox
@@ -231,6 +232,7 @@ const ArchivePanel = ({ type, title, subtitle, columns, filterKeys }) => {
                             aria-label={`Select ${r.username}`}
                           />
                         </Table.Td>
+                        <Table.Td>{(page - 1) * PAGE_SIZE + i + 1}</Table.Td>
                         {columns.map((c) => (
                           <Table.Td key={c.key}>{r[c.key] === "" || r[c.key] == null ? "—" : String(r[c.key])}</Table.Td>
                         ))}

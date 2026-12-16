@@ -87,9 +87,15 @@ const FacultyArchivePanel = ({ kind = "faculty" }) => {
     return {
       department: distinct(rows.map((r) => r.department)),
       designation: distinct(rows.flatMap((r) => (r.designation ? r.designation.split(", ") : []))),
-      status: [...new Map(rows.map((r) => [r.status, { value: r.status, label: r.status_label }])).values()],
+      // Every status, not only those on this tab, with how many people on this tab hold it.
+      status: [
+        ...options,
+        ...rows.filter((r) => !options.some((o) => o.value === r.status)).map((r) => ({ value: r.status, label: r.status_label })),
+      ]
+        .filter((o, i, all) => all.findIndex((x) => x.value === o.value) === i)
+        .map((o) => ({ value: o.value, label: `${o.label} (${rows.filter((r) => r.status === o.value).length})` })),
     };
-  }, [rows]);
+  }, [rows, options]);
 
   const filtered = useMemo(() => {
     const term = search.trim().toLowerCase();
@@ -233,6 +239,7 @@ const FacultyArchivePanel = ({ kind = "faculty" }) => {
                       <Table.Th w={40}>
                         <Checkbox checked={allVisibleSelected} onChange={toggleAll} aria-label="Select all" />
                       </Table.Th>
+                      <Table.Th w={60}>S.No.</Table.Th>
                       <Table.Th>Name</Table.Th>
                       <Table.Th>Username</Table.Th>
                       <Table.Th>PF No.</Table.Th>
@@ -244,7 +251,7 @@ const FacultyArchivePanel = ({ kind = "faculty" }) => {
                     </Table.Tr>
                   </Table.Thead>
                   <Table.Tbody>
-                    {paged.map((r) => (
+                    {paged.map((r, i) => (
                       <Table.Tr
                         key={r.username}
                         bg={selected.includes(r.username) ? "var(--mantine-color-blue-0)" : undefined}
@@ -256,6 +263,7 @@ const FacultyArchivePanel = ({ kind = "faculty" }) => {
                             aria-label={`Select ${r.username}`}
                           />
                         </Table.Td>
+                        <Table.Td>{(currentPage - 1) * PAGE_SIZE + i + 1}</Table.Td>
                         <Table.Td>{r.full_name}</Table.Td>
                         <Table.Td>{r.username}</Table.Td>
                         <Table.Td>{r.pf_no || "—"}</Table.Td>
