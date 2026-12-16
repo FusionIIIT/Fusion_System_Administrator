@@ -347,3 +347,35 @@ def acquire_single_runner_lock(path):
         handle.close()
         return None
     return handle
+
+
+# ── faculty status: apply changes whose date has come ─────────────────────────
+
+FACULTY_STATUS_JOB_ID = "faculty_status_apply"
+
+
+def run_faculty_status_job():
+    """Apply due faculty status changes. Never raises: the backup scheduler
+    must keep running whatever happens here."""
+    from .services import faculty_status
+
+    close_old_connections()
+    try:
+        changed = faculty_status.apply_due()
+        logger.info("Faculty status: %s account(s) changed", changed)
+    except Exception:
+        logger.exception("Faculty status: applying due changes failed")
+    finally:
+        close_old_connections()
+
+
+def register_faculty_status_job(sched):
+    """Daily at 00:05 IST, just after a new day's changes become due."""
+    sched.add_job(
+        run_faculty_status_job,
+        CronTrigger(hour=0, minute=5, timezone=SCHEDULE_TZ),
+        id=FACULTY_STATUS_JOB_ID,
+        coalesce=True,
+        max_instances=1,
+        replace_existing=True,
+    )

@@ -1,6 +1,7 @@
 """Faculty service status, kept in system_db, decides login: only In Service
 and On Lien keep it. All data is synthetic."""
 import datetime
+from unittest import mock
 from django.contrib.auth.models import User
 from django.test import TestCase
 from django.urls import reverse
@@ -238,6 +239,113 @@ class StatusRuleTests(TestCase):
     def test_today_is_ist(self):
         evening_utc = datetime.datetime(2026, 12, 15, 19, 0, tzinfo=datetime.timezone.utc)
         self.assertEqual(svc.today_ist(evening_utc), datetime.date(2026, 12, 16))
+
+
+class ApplyDueTests(TestCase):
+    databases = {"default", "system_db"}
+
+    def setUp(self):
+        factory = ErpFactory(seed=8)
+        self.prof = make_faculty(factory).username
+        self.other = make_faculty(factory, department="ECE").username
+
+    def schedule(self, status, date, username=None):
+        svc.change_status([username or self.prof], status, "", date, "", "op", today=TODAY)
+
+    def active(self, username=None):
+        return AuthUser.objects.get(username=username or self.prof).is_active
+
+    def test_due_change_applied_once(self):
+        self.schedule("RETIRED", "2026-12-31")
+        self.assertEqual(svc.apply_due(today=datetime.date(2026, 12, 30)), 0)
+        self.assertTrue(self.active())
+        self.assertEqual(svc.apply_due(today=datetime.date(2026, 12, 31)), 1)
+        self.assertFalse(self.active())
+        self.assertEqual(svc.apply_due(today=datetime.date(2026, 12, 31)), 0)
+        self.assertEqual(ArchiveLog.objects.count(), 1)
+        self.assertEqual(ArchiveLog.objects.get().performed_by, "scheduler")
+
+    def test_latest_effective_date_wins(self):
+        self.schedule("RETIRED", "2026-12-20")
+        self.schedule("ON_LIEN", "2026-12-18")
+        self.assertEqual(svc.apply_due(today=datetime.date(2026, 12, 21)), 1)
+        self.assertFalse(self.active())
+        self.assertFalse(FacultyStatusChange.objects.filter(applied_at__isnull=True).exists())
+
+    def test_failure_for_one_person_does_not_stop_others(self):
+        self.schedule("RETIRED", "2026-12-20")
+        self.schedule("RETIRED", "2026-12-20", username=self.other)
+        real = svc.apply_login
+
+        def flaky(faculty, status, operator):
+            if faculty.id.user.username == self.prof:
+                raise RuntimeError("boom")
+            return real(faculty, status, operator)
+
+        with mock.patch.object(svc, "apply_login", side_effect=flaky):
+            changed = svc.apply_due(today=datetime.date(2026, 12, 20))
+        self.assertEqual(changed, 1)
+        self.assertFalse(self.active(self.other))
+        self.assertTrue(self.active())
+        self.assertIsNone(FacultyStatusChange.objects.get(username=self.prof).applied_at)
+
+    def test_cancelled_change_never_applied(self):
+        self.schedule("RETIRED", "2026-12-31")
+        row = FacultyStatusChange.objects.get()
+        svc.cancel_upcoming(row.id, "op", today=TODAY)
+        self.assertEqual(svc.apply_due(today=datetime.date(2026, 12, 31)), 0)
+        self.assertTrue(self.active())
+        row.refresh_from_db()
+        self.assertEqual(row.cancelled_by, "op")
+
+    def test_cancel_refuses_applied_or_unknown(self):
+        self.schedule("RETIRED", "2026-12-16")
+        row = FacultyStatusChange.objects.get()
+        with self.assertRaises(ServiceError) as ctx:
+            svc.cancel_upcoming(row.id, "op", today=TODAY)
+        self.assertEqual(ctx.exception.payload["message"], "Only an upcoming change can be cancelled.")
+        with self.assertRaises(ServiceError) as ctx:
+            svc.cancel_upcoming(999999, "op", today=TODAY)
+        self.assertEqual(ctx.exception.status, 404)
+
+
+class FacultyStatusJobTests(TestCase):
+    def test_job_registered_at_0005_ist(self):
+        from .. import scheduler
+
+        sched = mock.Mock()
+        scheduler.register_faculty_status_job(sched)
+        args, kwargs = sched.add_job.call_args
+        self.assertEqual(kwargs["id"], "faculty_status_apply")
+        trigger = args[1]
+        fields = {f.name: str(f) for f in trigger.fields}
+        self.assertEqual((fields["hour"], fields["minute"]), ("0", "5"))
+        self.assertEqual(str(trigger.timezone), "Asia/Kolkata")
+
+    def test_scheduler_service_catches_up_and_registers_at_start(self):
+        import os
+        import tempfile
+
+        from django.core.management import call_command
+
+        from .. import scheduler
+        from ..management.commands import run_backup_scheduler as command
+
+        lock = os.path.join(tempfile.mkdtemp(), "scheduler.lock")
+        with mock.patch.object(command, "BlockingScheduler") as blocking, \
+                mock.patch.object(scheduler, "sync_jobs"), \
+                mock.patch.object(scheduler, "run_faculty_status_job") as catch_up, \
+                mock.patch.object(scheduler, "register_faculty_status_job") as register:
+            call_command("run_backup_scheduler", lock_file=lock)
+        catch_up.assert_called_once_with()
+        register.assert_called_once_with(blocking.return_value)
+
+    def test_job_never_raises(self):
+        from .. import scheduler
+
+        with mock.patch.object(svc, "apply_due", side_effect=RuntimeError("db down")), \
+                self.assertLogs("api.scheduler", level="ERROR"):
+            self.assertIsNone(scheduler.run_faculty_status_job())
 
 
 class MigrationTests(TestCase):

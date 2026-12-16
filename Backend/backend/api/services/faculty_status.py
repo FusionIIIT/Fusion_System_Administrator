@@ -290,3 +290,42 @@ def restore(usernames, operator, today=None):
         message += f" {len(result['failed'])} not found or not faculty."
     result["message"] = message
     return result
+
+
+def cancel_upcoming(change_id, operator, today=None):
+    """Cancel a change whose date has not come yet. It stays in the history."""
+    today = today or today_ist()
+    change = FacultyStatusChange.objects.filter(pk=change_id).first()
+    if change is None:
+        raise ServiceError({"success": False, "message": "No such status change."}, status=404)
+    if change.applied_at or change.cancelled_at or change.effective_from <= today:
+        raise _bad("Only an upcoming change can be cancelled.")
+    change.cancelled_at = timezone.now()
+    change.cancelled_by = operator or ""
+    change.save(update_fields=["cancelled_at", "cancelled_by"])
+    return {
+        "success": True,
+        "message": f"Cancelled: {change.username} {_label(change)} from {_show(change.effective_from)}.",
+    }
+
+
+def apply_due(today=None, operator="scheduler"):
+    """Apply every change whose date has come and that is not applied yet.
+
+    One faculty member's failure is logged and skipped; their changes stay
+    unapplied for the next run. Returns the number of accounts changed."""
+    today = today or today_ist()
+    pending = (_due(today).filter(applied_at__isnull=True)
+               .values_list("username", flat=True).distinct().order_by("username"))
+    changed = 0
+    for username in list(pending):
+        try:
+            with transaction.atomic(using="system_db"), transaction.atomic(using="default"):
+                faculty = _find_faculty(username)
+                deciding = _current(username, today)
+                if apply_login(faculty, deciding.status, operator):
+                    changed += 1
+                _due(today).filter(username=username, applied_at__isnull=True).update(applied_at=timezone.now())
+        except Exception:
+            logger.exception("Faculty status: could not apply the due change for %s", username)
+    return changed
