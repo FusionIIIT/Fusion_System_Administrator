@@ -5,6 +5,7 @@ All data is synthetic.
 import logging
 
 from django.contrib.auth.models import User
+from django.core.cache import cache
 from django.db import connection
 from django.test import tag
 from django.urls import reverse
@@ -26,6 +27,9 @@ class AuditMiddlewareTests(APITestCase):
         self.client.credentials(HTTP_AUTHORIZATION=f"Token {token.key}")
         self.factory = ErpFactory(seed=41)
         self.faculty = self.factory.employee(kind="faculty", department="CSE")
+        # The login tests below count against the per-address login rate limit, which
+        # lives in the cache across tests; leave it empty for whatever runs next.
+        self.addCleanup(cache.clear)
 
     def test_write_logs_action_line_with_operator(self):
         with self.assertLogs("api.audit", "INFO") as logs:
