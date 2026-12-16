@@ -304,8 +304,10 @@ def _scheduled_note(status, when, login_now):
     return f" Login back on from {_show(when)}." if login_now == "cut" else ""
 
 
-def set_status(username, status, other_text, effective_from, remarks, operator, today=None):
+def set_status(username, status, other_text, effective_from, remarks, operator, today=None,
+               returns_on=None):
     status, other_text, when, remarks = _validate(status, other_text, effective_from, remarks)
+    back = _returns_on(status, when, returns_on)
     today = today or today_ist()
     faculty = _find_faculty(username)
     user = faculty.id.user
@@ -316,6 +318,8 @@ def set_status(username, status, other_text, effective_from, remarks, operator, 
             label = LABELS[status] if status != OTHER else other_text
             what = "already scheduled for" if when > today else "already"
             raise _bad(f"{user.username} is {what} {label} from {_show(when)}.")
+        if back:
+            _save_one(faculty, DEFAULT_STATUS, "", back, f"Returns from {LABELS[status]}", operator, today)
 
     login = _login_after(faculty)
     faculty.id.refresh_from_db()
@@ -329,6 +333,8 @@ def set_status(username, status, other_text, effective_from, remarks, operator, 
             message += (f" Not applied: {_label(deciding)} from {_show(deciding.effective_from)}"
                         " is later and still decides.")
         message += _due_note(login, changed)
+    if back:
+        message += f" Back In Service on {_show(back)}."
     changes = list(FacultyStatusChange.objects.filter(username=user.username))
     return {
         "success": True,

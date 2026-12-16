@@ -12,13 +12,27 @@ export const fetchFacultyStatusHistory = async (username) => {
   return data;
 };
 
-export const setFacultyStatus = async ({ username, status, other_text, effective_from, remarks }) => {
-  const { data } = await axiosInstance.post(`${BASE}/set/`, { username, status, other_text, effective_from, remarks });
+export const setFacultyStatus = async ({ username, status, other_text, effective_from, remarks, returns_on }) => {
+  const { data } = await axiosInstance.post(`${BASE}/set/`, {
+    username,
+    status,
+    other_text,
+    effective_from,
+    remarks,
+    returns_on,
+  });
   return data;
 };
 
-export const changeFacultyStatus = async ({ usernames, status, other_text, effective_from, remarks }) => {
-  const { data } = await axiosInstance.post(`${BASE}/change/`, { usernames, status, other_text, effective_from, remarks });
+export const changeFacultyStatus = async ({ usernames, status, other_text, effective_from, remarks, returns_on }) => {
+  const { data } = await axiosInstance.post(`${BASE}/change/`, {
+    usernames,
+    status,
+    other_text,
+    effective_from,
+    remarks,
+    returns_on,
+  });
   return data;
 };
 

@@ -5,7 +5,7 @@ import { DateInput } from "@mantine/dates";
 import dayjs from "dayjs";
 import customParseFormat from "dayjs/plugin/customParseFormat";
 import { Select } from "../HoverSelect/HoverSelect";
-import { DATE_FORMAT, KEEPS_LOGIN, badgeColor } from "./status";
+import { DATE_FORMAT, KEEPS_LOGIN, TEMPORARY, badgeColor } from "./status";
 
 dayjs.extend(customParseFormat);
 
@@ -70,11 +70,22 @@ const BACKDATED_NOTE = "Backdated: if a status with a later date is already reco
 /**
  * Status, With effect from and Remarks, with what the change does to login.
  * A change that cuts login needs a second click. onSubmit gets
- * { status, other_text, effective_from (YYYY-MM-DD), remarks } and returns a
- * promise; the form resets when it resolves.
+ * { status, other_text, effective_from (YYYY-MM-DD), remarks, returns_on } and
+ * returns a promise; the form resets when it resolves. For a status listed in
+ * `temporary` (deputation, leave, suspension) an optional Returns on date
+ * schedules In Service for that day.
  */
-const StatusChangeForm = ({ options, count = 1, cutCount = 0, initialStatus = null, onSubmit, onCancel, submitting }) => {
-  const blank = { status: initialStatus, other_text: "", effective_from: new Date(), remarks: "" };
+const StatusChangeForm = ({
+  options,
+  temporary = TEMPORARY,
+  count = 1,
+  cutCount = 0,
+  initialStatus = null,
+  onSubmit,
+  onCancel,
+  submitting,
+}) => {
+  const blank = { status: initialStatus, other_text: "", effective_from: new Date(), remarks: "", returns_on: null };
   const [form, setForm] = useState(blank);
   const [confirming, setConfirming] = useState(false);
 
@@ -89,7 +100,12 @@ const StatusChangeForm = ({ options, count = 1, cutCount = 0, initialStatus = nu
     setForm((prev) => ({ ...prev, [key]: value }));
   };
   const isOther = form.status === OTHER;
-  const canSave = form.status && form.effective_from && (!isOther || form.other_text.trim()) && count > 0;
+  const isTemporary = temporary.includes(form.status);
+  const returnsOn = isTemporary ? form.returns_on : null;
+  const returnTooEarly =
+    returnsOn && form.effective_from && !dayjs(returnsOn).startOf("day").isAfter(dayjs(form.effective_from).startOf("day"));
+  const canSave =
+    form.status && form.effective_from && (!isOther || form.other_text.trim()) && count > 0 && !returnTooEarly;
   const effect = effectLine(form.status, form.effective_from, count, cutCount);
   const backdated = form.effective_from && dayjs(form.effective_from).startOf("day").isBefore(dayjs().startOf("day"));
 
@@ -103,6 +119,7 @@ const StatusChangeForm = ({ options, count = 1, cutCount = 0, initialStatus = nu
       other_text: isOther ? form.other_text.trim() : "",
       effective_from: toApiDate(form.effective_from),
       remarks: form.remarks.trim(),
+      returns_on: returnsOn ? toApiDate(returnsOn) : null,
     });
     setConfirming(false);
     if (ok !== false) setForm({ ...blank, status: form.status });
@@ -137,6 +154,20 @@ const StatusChangeForm = ({ options, count = 1, cutCount = 0, initialStatus = nu
         onChange={(v) => set("effective_from", v)}
         required
       />
+      {isTemporary && (
+        <DateInput
+          label="Returns on"
+          description="Optional. Login comes back by itself on this day (In Service)."
+          placeholder="Leave empty to restore by hand"
+          valueFormat={DATE_FORMAT}
+          dateParser={parseTypedDate}
+          value={form.returns_on}
+          onChange={(v) => set("returns_on", v)}
+          minDate={form.effective_from ? dayjs(form.effective_from).add(1, "day").toDate() : undefined}
+          error={returnTooEarly ? "Must be after With effect from" : null}
+          clearable
+        />
+      )}
       <TextInput
         label="Remarks / order no."
         placeholder="Optional"
@@ -147,6 +178,9 @@ const StatusChangeForm = ({ options, count = 1, cutCount = 0, initialStatus = nu
       {effect && (
         <Alert color={effect.cuts ? "red" : "green"} variant="light" py="xs">
           <Text size="sm">{effect.text}</Text>
+          {effect.cuts && returnsOn && !returnTooEarly && (
+            <Text size="sm">Back In Service on {dayjs(returnsOn).format(DATE_FORMAT)}: login comes back.</Text>
+          )}
           {backdated && (
             <Text size="xs" c="dimmed" mt={4}>
               {BACKDATED_NOTE}

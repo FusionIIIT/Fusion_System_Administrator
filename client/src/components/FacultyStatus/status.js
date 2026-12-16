@@ -5,6 +5,8 @@ dayjs.extend(customParseFormat);
 
 // Only these keep their Fusion login; every other status cuts it.
 export const KEEPS_LOGIN = ["IN_SERVICE", "ON_LIEN"];
+// Temporary statuses (same list as the backend): the form offers a Returns on date.
+export const TEMPORARY = ["ON_DEPUTATION", "ON_SABBATICAL", "ON_STUDY_LEAVE", "ON_EOL", "ON_LONG_LEAVE", "SUSPENDED"];
 export const NOT_RECORDED = "NOT_RECORDED";
 export const DATE_FORMAT = "DD-MM-YYYY";
 

@@ -42,6 +42,8 @@ def set_faculty_status(request):
         data.get("effective_from", ""),
         data.get("remarks", ""),
         getattr(request.user, "username", ""),
+        None,
+        data.get("returns_on") or None,
     )
 
 

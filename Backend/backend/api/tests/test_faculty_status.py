@@ -591,3 +591,22 @@ class ExpandedStatusTests(TestCase):
             svc.TEMPORARY,
             frozenset({"ON_DEPUTATION", "ON_SABBATICAL", "ON_STUDY_LEAVE", "ON_EOL", "ON_LONG_LEAVE", "SUSPENDED"}))
         self.assertEqual(sorted(svc.list_faculty()["temporary"]), sorted(svc.TEMPORARY))
+
+    def test_single_change_takes_a_return_date_too(self):
+        result = svc.set_status(self.prof.username, "ON_DEPUTATION", "", "2026-12-16", "", "op",
+                                self.today, returns_on="2027-03-01")
+        self.assertIn("Back In Service on 01-03-2027", result["message"])
+        self.assertEqual(result["row"]["upcoming"]["effective_from"], "2027-03-01")
+        self.assertFalse(self.login())
+
+    def test_change_endpoint_passes_the_return_date(self):
+        from rest_framework.test import APIClient
+        admin = User.objects.create_user("sysop", password="x", is_staff=True, is_superuser=True)
+        client = APIClient()
+        client.force_authenticate(admin)
+        response = client.post(reverse("faculty-status-change"), {
+            "usernames": [self.prof.username], "status": "ON_DEPUTATION",
+            "effective_from": svc.today_ist().isoformat(),
+            "returns_on": (svc.today_ist() + datetime.timedelta(days=30)).isoformat()}, format="json")
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertEqual(self.row()["upcoming"]["status"], "IN_SERVICE")
