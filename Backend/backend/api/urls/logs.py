@@ -13,4 +13,9 @@ urlpatterns = [
     path("logs/activity/", logs.activity, name="logs-activity"),
     path("logs/tail/", logs.tail, name="logs-tail"),
     path("logs/health/", logs.health, name="logs-health"),
+    path("logs/activity-users/", logs.activity_users, name="logs-activity-users"),
+    path("logs/activity-person/", logs.activity_person, name="logs-activity-person"),
+    path("logs/changes/", logs.change_list, name="logs-changes"),
+    path("logs/record-history/", logs.record_history, name="logs-record-history"),
+    path("logs/audit-health/", logs.audit_health, name="logs-audit-health"),
 ]
