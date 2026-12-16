@@ -76,9 +76,9 @@ def list_people(user_type, archived=False, filters=None):
     filters = filters or {}
     archived = bool(archived)
 
-    if user_type == "faculty":
+    if user_type in faculty_status.PROFILES:
         qs = (
-            GlobalsFaculty.objects.select_related("id", "id__user", "id__department")
+            faculty_status.PROFILES[user_type].objects.select_related("id", "id__user", "id__department")
             .prefetch_related("id__user__holds_designations__designation")
             .filter(_status_filter(archived))
         )
@@ -112,7 +112,7 @@ def list_people(user_type, archived=False, filters=None):
         rows = [_serialize_student(s) for s in qs]
 
     result = {"success": True, "results": rows, "count": len(rows)}
-    if user_type == "faculty":
+    if user_type in faculty_status.PROFILES:
         result["options"] = faculty_status.status_options()
     return result
 
@@ -161,11 +161,11 @@ def _skipped_note(skipped, restoring=False):
 def archive_users(usernames, user_type, action, operator=""):
     if action not in STATUS_FOR_ACTION:
         raise ServiceError({"success": False, "message": "Invalid action. Use 'archive' or 'alumni'."})
-    if user_type not in ("student", "faculty"):
+    if user_type not in ("student", "faculty", "staff"):
         raise ServiceError({"success": False, "message": "Invalid user type."})
 
-    if user_type == "faculty":
-        raise ServiceError({"success": False, "message": "Use Change status for faculty."})
+    if user_type in ("faculty", "staff"):
+        raise ServiceError({"success": False, "message": f"Use Change status for {user_type}."})
 
     new_status = STATUS_FOR_ACTION[action]
     # Student alumni keep their login: Fusion shows them a read-only Alumni
@@ -190,12 +190,12 @@ def archive_users(usernames, user_type, action, operator=""):
 
 
 def restore_users(usernames, user_type, operator=""):
-    if user_type not in ("student", "faculty"):
+    if user_type not in ("student", "faculty", "staff"):
         raise ServiceError({"success": False, "message": "Invalid user type."})
 
-    if user_type == "faculty":
-        # Restoring faculty means In Service from today: recorded like any status change.
-        return faculty_status.restore(usernames, operator)
+    if user_type in ("faculty", "staff"):
+        # Restoring faculty or staff means In Service from today: recorded like any status change.
+        return faculty_status.restore(usernames, operator, kind=user_type)
 
     done, failed, skipped = _apply(usernames, user_type, "restore", ACTIVE_STATUS, active=True, operator=operator)
     return {

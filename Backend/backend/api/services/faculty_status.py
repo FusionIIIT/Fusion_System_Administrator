@@ -14,11 +14,16 @@ from django.db import transaction
 from django.utils import timezone
 
 from ..models import STATUS_CHOICES, ArchiveLog, AuthUser, FacultyStatusChange, GlobalsExtrainfo, GlobalsFaculty
+from ..models.erp import Staff
 from .archive import ACTIVE_STATUS, ServiceError, _is_archived
 
 logger = logging.getLogger(__name__)
 
 DEFAULT_STATUS = "IN_SERVICE"
+# Faculty and non-teaching staff share the statuses, the login rule and the
+# history table (keyed by username); only the profile table differs.
+PROFILES = {"faculty": GlobalsFaculty, "staff": Staff}
+NOUN = {"faculty": "faculty", "staff": "staff"}
 OTHER = "OTHER"
 KEEPS_LOGIN = frozenset({"IN_SERVICE", "ON_LIEN"})
 # Temporary statuses: login is cut while they last, and the form may take a
@@ -141,8 +146,16 @@ def _current(username, today):
     return _due(today).filter(username=username).order_by(*_NEWEST).first()
 
 
-def list_faculty():
-    faculty = list(GlobalsFaculty.objects.select_related("id", "id__user", "id__department"))
+def _kind(kind):
+    kind = (kind or "faculty").strip().lower()
+    if kind not in PROFILES:
+        raise _bad("Choose faculty or staff.")
+    return kind
+
+
+def list_faculty(kind="faculty"):
+    kind = _kind(kind)
+    faculty = list(PROFILES[kind].objects.select_related("id", "id__user", "id__department"))
     today = today_ist()
     grouped = changes_by_username([f.id.user.username for f in faculty])
     rows = [_row(f, grouped.get(f.id.user.username, []), today) for f in faculty]
@@ -151,25 +164,29 @@ def list_faculty():
             "temporary": sorted(TEMPORARY)}
 
 
-def _find_faculty(username):
-    """The faculty record for ``username`` (any case), or a 404."""
+def _find_faculty(username, kind="faculty"):
+    """The faculty (or staff) record for ``username`` (any case), or a 404.
+    With kind=None either kind is accepted (the nightly job)."""
     username = (username or "").strip()
     if not username:
         raise ServiceError({"success": False, "message": "Username is required."})
     user = AuthUser.objects.filter(username__iexact=username).first()
     extra = GlobalsExtrainfo.objects.filter(user=user).first() if user else None
-    faculty = (
-        GlobalsFaculty.objects.select_related("id", "id__user", "id__department").filter(id=extra).first()
-        if extra else None
-    )
+    kinds = [kind] if kind else list(PROFILES)
+    faculty = None
+    for one in kinds if extra else []:
+        faculty = PROFILES[one].objects.select_related("id", "id__user", "id__department").filter(id=extra).first()
+        if faculty:
+            break
     if not faculty:
-        raise ServiceError({"success": False, "message": f"No faculty member found with username '{username}'."},
+        who = "faculty member" if kind == "faculty" else ("staff member" if kind == "staff" else "employee")
+        raise ServiceError({"success": False, "message": f"No {who} found with username '{username}'."},
                            status=404)
     return faculty
 
 
-def history(username):
-    faculty = _find_faculty(username)
+def history(username, kind="faculty"):
+    faculty = _find_faculty(username, _kind(kind))
     canonical = faculty.id.user.username
     changes = FacultyStatusChange.objects.filter(username=canonical).order_by("-created_at", "-id")
     return {"success": True, "username": canonical, "results": [_change_row(c) for c in changes]}
@@ -216,7 +233,7 @@ def apply_login(faculty, status, operator):
     user.save(update_fields=["is_active"])
     ArchiveLog.objects.create(
         username=user.username,
-        user_type="faculty",
+        user_type="staff" if isinstance(faculty, Staff) else "faculty",
         action="restore" if keeps else "archive",
         previous_status=previous or "",
         new_status=target,
@@ -305,11 +322,12 @@ def _scheduled_note(status, when, login_now):
 
 
 def set_status(username, status, other_text, effective_from, remarks, operator, today=None,
-               returns_on=None):
+               returns_on=None, kind="faculty"):
+    kind = _kind(kind)
     status, other_text, when, remarks = _validate(status, other_text, effective_from, remarks)
     back = _returns_on(status, when, returns_on)
     today = today or today_ist()
-    faculty = _find_faculty(username)
+    faculty = _find_faculty(username, kind)
     user = faculty.id.user
 
     with transaction.atomic(using="system_db"), transaction.atomic(using="default"):
@@ -361,12 +379,14 @@ def _returns_on(status, when, returns_on):
 
 
 def change_status(usernames, status, other_text, effective_from, remarks, operator, today=None,
-                  returns_on=None):
+                  returns_on=None, kind="faculty"):
     """Record one status for several faculty. Unknown or non-faculty usernames
     are reported in ``failed``; the rest are still changed. With ``returns_on``
     (temporary statuses only), In Service is also scheduled for that day."""
+    kind = _kind(kind)
+    noun = NOUN[kind]
     if not isinstance(usernames, (list, tuple)) or not usernames:
-        raise _bad("No faculty selected.")
+        raise _bad(f"No {noun} selected.")
     status, other_text, when, remarks = _validate(status, other_text, effective_from, remarks)
     back = _returns_on(status, when, returns_on)
     today = today or today_ist()
@@ -375,7 +395,7 @@ def change_status(usernames, status, other_text, effective_from, remarks, operat
     with transaction.atomic(using="system_db"), transaction.atomic(using="default"):
         for uname in usernames:
             try:
-                faculty = _find_faculty(uname if isinstance(uname, str) else "")
+                faculty = _find_faculty(uname if isinstance(uname, str) else "", kind)
             except ServiceError:
                 failed.append(str(uname))
                 continue
@@ -392,7 +412,7 @@ def change_status(usernames, status, other_text, effective_from, remarks, operat
             processed.append(canonical)
 
     label = LABELS[status] if status != OTHER else other_text
-    message = f"{len(processed)} faculty marked {label} from {_show(when)}."
+    message = f"{len(processed)} {noun} marked {label} from {_show(when)}."
     cut = logins.count("cut")
     if when > today:
         message += _scheduled_note(status, when, "cut" if cut else "kept")
@@ -410,7 +430,7 @@ def change_status(usernames, status, other_text, effective_from, remarks, operat
     if back:
         message += f" Back In Service on {_show(back)}."
     if failed:
-        message += f" {len(failed)} not found or not faculty."
+        message += f" {len(failed)} not found or not {noun}."
     return {
         "success": True,
         "message": message,
@@ -421,13 +441,15 @@ def change_status(usernames, status, other_text, effective_from, remarks, operat
     }
 
 
-def restore(usernames, operator, today=None):
+def restore(usernames, operator, today=None, kind="faculty"):
     """In Service from today: login back on."""
     today = today or today_ist()
-    result = change_status(usernames, DEFAULT_STATUS, "", today.isoformat(), "Restored", operator, today)
-    message = f"{len(result['processed'])} faculty restored: In Service, login back on."
+    noun = NOUN[_kind(kind)]
+    result = change_status(usernames, DEFAULT_STATUS, "", today.isoformat(), "Restored", operator, today,
+                           kind=kind)
+    message = f"{len(result['processed'])} {noun} restored: In Service, login back on."
     if result["failed"]:
-        message += f" {len(result['failed'])} not found or not faculty."
+        message += f" {len(result['failed'])} not found or not {noun}."
     result["message"] = message
     return result
 
@@ -465,7 +487,7 @@ def apply_due(today=None, operator="scheduler"):
     for username in list(pending):
         try:
             with transaction.atomic(using="system_db"), transaction.atomic(using="default"):
-                faculty = _find_faculty(username)
+                faculty = _find_faculty(username, kind=None)
                 deciding = _current(username, today)
                 if apply_login(faculty, deciding.status, operator):
                     changed += 1
