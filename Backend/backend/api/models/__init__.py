@@ -1,5 +1,7 @@
 from .archive import ArchiveLog
 from .backups import BackupRecord, BackupSchedule, HealthCheck, RestoreRecord
+from .faculty_status import STATUS_CHOICES, FacultyStatusChange
+from .role_history_buffer import RoleHistoryRestoreBuffer
 from .batches import (
     BatchConfiguration,
     StudentBatchUpload,
@@ -19,6 +21,7 @@ from .erp import (
     GlobalsHoldsdesignation,
     GlobalsModuleaccess,
     Programme,
+    RoleHistory,
     Staff,
     Student,
 )
@@ -32,6 +35,7 @@ __all__ = [
     "BackupSchedule",
     "Curriculum",
     "Discipline",
+    "FacultyStatusChange",
     "GlobalsDepartmentinfo",
     "GlobalsDesignation",
     "GlobalsExtrainfo",
@@ -41,6 +45,9 @@ __all__ = [
     "HealthCheck",
     "Programme",
     "RestoreRecord",
+    "RoleHistory",
+    "RoleHistoryRestoreBuffer",
+    "STATUS_CHOICES",
     "Staff",
     "Student",
     "StudentBatchUpload",

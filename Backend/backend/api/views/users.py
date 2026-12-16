@@ -3,7 +3,7 @@ import datetime
 import logging
 from django.core.exceptions import ValidationError
 from django.core.validators import validate_email
-from django.db import IntegrityError, router, transaction
+from django.db import IntegrityError, router
 from django.http import HttpResponse
 from django.db.models import Max, Q
 from django.db.models.functions import Upper
@@ -15,6 +15,7 @@ from rest_framework.permissions import IsAdminUser
 from rest_framework import status
 from rest_framework.views import APIView
 from ..models import GlobalsDesignation, GlobalsHoldsdesignation, GlobalsModuleaccess, AuthUser, Batch, Student, GlobalsDepartmentinfo, Programme, GlobalsFaculty, Staff
+from ..services.role_history import acting_as
 from ..serializers import GlobalExtraInfoSerializer, GlobalsDesignationSerializer, GlobalsModuleaccessSerializer, AuthUserSerializer, GlobalsHoldsDesignationSerializer, StudentSerializer, GlobalsFacultySerializer, GlobalsDepartmentinfoSerializer, BatchSerializer, ProgrammeSerializer, StaffSerializer, ViewStudentsWithFiltersSerializer, ViewStaffWithFiltersSerializer, ViewFacultyWithFiltersSerializer
 from io import StringIO
 from ..services.users import create_password, generate_random_password, send_email, mail_to_user, configure_password_mail, add_user_extra_info, add_user_designation_info, add_student_info, send_account_credentials_email
@@ -109,7 +110,7 @@ def _email_problem(email):
     return None
 
 
-def _create_employee(data, user_type):
+def _create_employee(data, user_type, operator=""):
     """Create a faculty or staff account and email its login credentials.
 
     The auth user, extra info, designation and faculty/staff rows are written in
@@ -156,7 +157,8 @@ def _create_employee(data, user_type):
     }
 
     try:
-        with transaction.atomic(using=router.db_for_write(AuthUser)):
+        # acting_as is the transaction; it also tags the new role for role history.
+        with acting_as(operator, using=router.db_for_write(AuthUser)):
             user = _save_or_roll_back(AuthUserSerializer(data=auth_user_data), "auth user")
 
             default_department = GlobalsDepartmentinfo.objects.get(name='CSE').id
@@ -225,13 +227,13 @@ def _create_employee(data, user_type):
 @api_view(['POST'])
 @permission_classes([IsAdminUser])
 def add_individual_staff(request):
-    return _create_employee(request.data, "staff")
+    return _create_employee(request.data, "staff", request.user.username)
 
 
 @api_view(['POST'])
 @permission_classes([IsAdminUser])
 def add_individual_faculty(request):
-    return _create_employee(request.data, "faculty")
+    return _create_employee(request.data, "faculty", request.user.username)
 
 
 @api_view(['POST'])
@@ -292,7 +294,8 @@ def bulk_import_users(request):
                 extra_serializer = extra_info_serializer.save()
             role_serializer = add_user_designation_info(user.id)
             if role_serializer:
-                role_serializer.save()
+                with acting_as(request.user.username):
+                    role_serializer.save()
             student_serializer = add_student_info(row, extra_serializer)
             if student_serializer:
                 student_serializer.save()

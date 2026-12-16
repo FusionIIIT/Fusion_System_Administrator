@@ -113,6 +113,35 @@ sudo systemctl restart fusion-sysadmin fusion-backup-scheduler   # if backend wa
 cd client && npm ci && npm run build            # if frontend was affected (+ rsync)
 ```
 
+### Role history (one-time install, then after manual restores)
+
+The Role History page reads `sysadmin_role_history` in the ERP database. A trigger on
+`globals_holdsdesignation` writes it, so role changes made outside the System Admin
+(the Fusion app, Django admin, psql) are recorded too.
+
+1. **Deploy the code first** (backend restart as above), including
+   `python manage.py migrate --database=system_db` (it adds the table that holds history
+   during a restore). The restart also picks up the connection's
+   `application_name = fusion_sysadmin`, which is how the page tells
+   "System Admin: <operator>" apart from other sources. Until step 2 the page shows
+   "Role tracking is not active".
+2. **Install once**, as the database user the System Admin connects as (`DB_USER` in
+   the root `.env`). That user then owns the history table and the trigger function, and
+   it must own `globals_holdsdesignation` to add the trigger. Use the prod SQL file
+   (`2026-12-16-role-history-install.sql`, a copy of `Backend/ops/role_history.sql` with
+   checks): it opens a transaction, prints the checks, and waits for you to type `COMMIT;`.
+   Fusion role changes wait while it is open, so decide quickly. Running it again is safe.
+   It loads everyone's current roles once, shown on the page as "Held when tracking started".
+3. **Restores from the Backup page keep the history.** It is copied to `system_db` before
+   `pg_restore` and merged back afterwards. Any problem with that step shows as a yellow
+   note under the restore on the Backup page; the restore itself is not marked failed.
+4. **After any restore done outside the System Admin** (a manual `pg_restore`, a server
+   rebuild), or if the page shows **"Role tracking is not active"**, run
+   `python manage.py role_history_repair` (from `Backend/backend`, venv active). It
+   reinstalls the trigger, merges back any history an unfinished restore left saved in
+   `system_db`, and writes the removed/assigned rows that bring history in line with the
+   roles held now.
+
 ---
 
 ## First-time setup

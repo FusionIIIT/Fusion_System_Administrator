@@ -16,9 +16,10 @@ module's own invented role needs no setup first. It does not have to be in the
 IamRole catalogue (iam/rbac.py) either.
 """
 from django.core.management.base import BaseCommand, CommandError
-from django.db import models, transaction
+from django.db import models
 
 from api.models.erp import GlobalsDesignation, GlobalsHoldsdesignation, GlobalsModuleaccess
+from api.services.role_history import acting_as
 from iam import services, sync
 from iam.models import IamUser
 
@@ -66,7 +67,7 @@ class Command(BaseCommand):
         if len(name) > limit:
             raise CommandError(f"--designation is longer than the ERP allows ({limit})")
 
-        with transaction.atomic(using="default"):
+        with acting_as("command: assign_role"):
             if opts["remove"]:
                 removed, _ = GlobalsHoldsdesignation.objects.filter(
                     working_id=user.erp_user_id, designation__name=name).delete()

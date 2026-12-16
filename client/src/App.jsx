@@ -23,10 +23,12 @@ import DeleteUserPage from "./pages/UserManagementPages/DeleteUserPage.jsx";
 import ResetUserPasswordPage from "./pages/UserManagementPages/ResetUserPasswordPage.jsx";
 import FacultyCreationPage from "./pages/UserManagementPages/FacultyCreationPage.jsx";
 import StaffCreationPage from "./pages/UserManagementPages/StaffCreationPage.jsx";
+import FacultyStatusPage from "./pages/UserManagementPages/FacultyStatusPage.jsx";
 
 import CreateCustomRolePage from "./pages/RoleManagementPages/CreateCustomRolePage.jsx";
 import EditUserRolePage from "./pages/RoleManagementPages/EditUserRolePage.jsx";
 import ManageRoleAccessPage from "./pages/RoleManagementPages/ManageRoleAccessPage.jsx";
+import RoleHistoryPage from "./pages/RoleManagementPages/RoleHistoryPage.jsx";
 
 import UserDirectory from "./pages/UserDirectory/UserDirectory.jsx";
 import UpcomingBatchesPage from "./pages/UpcomingBatches/UpcomingBatchesPage.jsx";
@@ -47,11 +49,13 @@ function Layout() {
         <Route path="/allocations/delete" element={<DeleteAllocationPage />} />
         <Route path="/UserManagement/CreateFaculty" element={<FacultyCreationPage />} />
         <Route path="/UserManagement/CreateStaff" element={<StaffCreationPage />} />
+        <Route path="/UserManagement/FacultyStatus" element={<FacultyStatusPage />} />
         <Route path="/UserManagement/DeleteUser" element={<DeleteUserPage />} />
         <Route path="/UserManagement/ResetUserPassword" element={<ResetUserPasswordPage />} />
         <Route path="/RoleManagement/CreateCustomRole" element={<CreateCustomRolePage />} />
         <Route path="/RoleManagement/EditUserRole" element={<EditUserRolePage />} />
         <Route path="/RoleManagement/ManageRoleAccess" element={<ManageRoleAccessPage />} />
+        <Route path="/RoleManagement/RoleHistory" element={<RoleHistoryPage />} />
         <Route path="/archive/students" element={<ArchiveStudentsPage />} />
         <Route path="/archive/faculty" element={<ArchiveFacultyPage />} />
         <Route path="/backups" element={<BackupPage />} />

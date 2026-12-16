@@ -776,6 +776,21 @@ const BackupPage = () => {
                             <Text size="xs">{r.error_message}</Text>
                           </Alert>
                         )}
+                        {/* A successful restore can still carry notes, e.g. role history not merged. */}
+                        {!isFail && !isRunning && r.error_message && (
+                          <Alert
+                            icon={<FaExclamationTriangle size={12} />}
+                            color="yellow"
+                            variant="light"
+                            mt={6}
+                            p={6}
+                            radius="sm"
+                          >
+                            <Text size="xs" style={{ whiteSpace: "pre-line" }}>
+                              {r.error_message}
+                            </Text>
+                          </Alert>
+                        )}
                       </Timeline.Item>
                     );
                   })}

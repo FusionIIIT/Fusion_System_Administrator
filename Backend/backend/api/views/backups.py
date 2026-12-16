@@ -20,10 +20,14 @@ from rest_framework.permissions import IsAdminUser, IsAuthenticated
 from rest_framework.response import Response
 
 from ..models import BackupRecord, BackupSchedule, HealthCheck, RestoreRecord
+from ..services import role_history
 
 # ── config ──────────────────────────────────────────────────────────────────────
 
 logger = logging.getLogger(__name__)
+
+# pg_restore times out after 10 minutes; a restore "running" for longer is dead.
+RESTORE_STALE_AFTER = timedelta(minutes=30)
 
 BACKUP_DIR = Path(settings.BASE_DIR) / "backups"
 BACKUP_DIR.mkdir(parents=True, exist_ok=True)
@@ -277,7 +281,7 @@ def _run_backup(record_id):
         record.save()
 
 
-def _run_restore(dump_path, restore_record_id, encrypted=False):
+def _run_restore(dump_path, restore_record_id, encrypted=False, operator=""):
     """
     Run pg_restore in a background thread and update the RestoreRecord.
 
@@ -287,6 +291,11 @@ def _run_restore(dump_path, restore_record_id, encrypted=False):
 
     If the dump is encrypted at rest, it is decrypted to a short-lived temp file that
     pg_restore reads and which is deleted in the `finally` below.
+
+    Role history (sysadmin_role_history, in the ERP database) is copied to
+    system_db first and merged back afterwards, so a restore does not lose it.
+    Those hooks never fail the restore: their errors are added to the record's
+    error_message and the status is left as pg_restore set it.
     """
     cfg = _get_db_config(MAIN_DB_ALIAS)
 
@@ -305,6 +314,14 @@ def _run_restore(dump_path, restore_record_id, encrypted=False):
             return
         temp_source = _decrypt_to_tempfile(dump_path, fernet)
         restore_source = temp_source
+
+    hook_errors = []
+    after_done = False
+    try:
+        role_history.before_restore(restore_record_id)
+    except Exception as exc:
+        logger.exception("Role history: could not save history before restore %s", restore_record_id)
+        hook_errors.append(f"before restore: {exc}")
 
     cmd = [
         "pg_restore",
@@ -349,6 +366,12 @@ def _run_restore(dump_path, restore_record_id, encrypted=False):
         else:
             record.status = "success"
             record.error_message = ""
+        # Merge role history back before the record says the restore is done,
+        # so the page keeps polling and shows any problem with it.
+        hook_errors.extend(_after_restore_hook(restore_record_id, operator))
+        after_done = True
+        if hook_errors:
+            record.error_message = _with_role_history_notes(record.error_message, hook_errors)
         record.save()
     except subprocess.TimeoutExpired:
         elapsed_ms = int((time.time() - start) * 1000)
@@ -379,6 +402,44 @@ def _run_restore(dump_path, restore_record_id, encrypted=False):
                 os.remove(temp_source)
             except OSError:
                 pass
+
+    if not after_done:                      # timeout or error paths above
+        hook_errors.extend(_after_restore_hook(restore_record_id, operator))
+        if hook_errors:
+            _note_restore_problems(restore_record_id, hook_errors)
+
+
+def _after_restore_hook(restore_record_id, operator):
+    """Merge role history back after pg_restore; returns problems instead of raising."""
+    try:
+        role_history.after_restore(restore_record_id, operator, _restore_label(restore_record_id))
+        return []
+    except Exception as exc:
+        logger.exception("Role history: could not merge history after restore %s", restore_record_id)
+        return [f"after restore: {exc}"]
+
+
+def _with_role_history_notes(message, problems):
+    notes = "\n".join(f"Role history: {p}" for p in problems)
+    return (f"{message}\n{notes}" if message else notes)[:2000]
+
+
+def _restore_label(restore_record_id):
+    record = RestoreRecord.objects.filter(id=restore_record_id).first()
+    taken = record.source_backup_created_at if record else None
+    if not taken:
+        return "backup"
+    return "backup " + timezone.localtime(taken, role_history.DISPLAY_TZ).strftime("%Y-%m-%d %H:%M")
+
+
+def _note_restore_problems(restore_record_id, problems):
+    """Append role-history problems to the restore record without changing its status."""
+    try:
+        record = RestoreRecord.objects.get(id=restore_record_id)
+        record.error_message = _with_role_history_notes(record.error_message, problems)
+        record.save(update_fields=["error_message"])
+    except Exception:
+        logger.exception("Could not record role-history problems on restore %s", restore_record_id)
 
 
 # ── views ───────────────────────────────────────────────────────────────────────
@@ -604,6 +665,16 @@ def restore_backup(request, backup_id):
             status=status.HTTP_404_NOT_FOUND,
         )
 
+    # One restore at a time: a second one would interleave with the first's
+    # pg_restore and its role-history copy. A record left running for longer than
+    # pg_restore's own timeout is from a crashed worker and does not block.
+    if RestoreRecord.objects.filter(
+            status="in_progress", started_at__gte=timezone.now() - RESTORE_STALE_AFTER).exists():
+        return Response(
+            {"error": "Another restore is still running. Wait for it to finish."},
+            status=status.HTTP_409_CONFLICT,
+        )
+
     restore_record = RestoreRecord.objects.create(
         db_name=b.db_name,
         source_backup=b,
@@ -613,7 +684,7 @@ def restore_backup(request, backup_id):
 
     thread = threading.Thread(
         target=_run_restore,
-        args=(b.file_path, restore_record.id, b.encrypted),
+        args=(b.file_path, restore_record.id, b.encrypted, request.user.username),
         daemon=True,
     )
     thread.start()

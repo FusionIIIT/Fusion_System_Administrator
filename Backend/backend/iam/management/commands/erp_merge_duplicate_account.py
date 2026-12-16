@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 from django.core.management.base import BaseCommand, CommandError
-from django.db import connections, transaction
+from django.db import connections
 
 from api.models.erp import AuthUser
+from api.services.role_history import acting_as
 
 #: Repointed to the keeper; anything unlisted stays with the loser.
 CARRY_OVER = [
@@ -66,7 +67,7 @@ class Command(BaseCommand):
             self.stdout.write(self.style.WARNING("  dry run — nothing was written"))
             return
 
-        with transaction.atomic(), connections["default"].cursor() as c:
+        with acting_as("command: erp_merge_duplicate_account"), connections["default"].cursor() as c:
             # Drop the loser's copy of any designation the keeper already holds.
             c.execute(
                 "DELETE FROM globals_holdsdesignation WHERE user_id = %s AND designation_id IN "

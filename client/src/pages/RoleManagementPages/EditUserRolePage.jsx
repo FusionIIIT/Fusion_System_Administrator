@@ -121,8 +121,8 @@ const EditUserRolePage = () => {
   return (
     <Container size="lg">
       <PageHeader
-        title="Edit User's Role"
-        subtitle="Look up a user and manage the roles assigned to their account."
+        title="Assign User Roles"
+        subtitle="Look up a user and add or remove the roles on their account."
       />
 
       <Grid gutter="lg">
