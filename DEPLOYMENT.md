@@ -322,6 +322,26 @@ It prints what matches and exits 1 on any mismatch.
 `python manage.py audit_install` again. Recorded history lives in `system_db` and is not
 touched by an ERP restore.
 
+### Importing the institute employee list
+
+`import_employees` brings faculty and staff in line with the institute's list
+(CSV columns `kind, pf_no, title, name, designation, department, gender, email,
+phone, status, source`). It needs Fusion's globals migration 0016 (PF No.), so
+deploy Fusion first. No email is sent to anyone.
+
+```bash
+python manage.py import_employees ~/employees.csv            # dry run: report only
+python manage.py import_employees ~/employees.csv --apply --by <your username>
+```
+
+- Matching: PF No., then email, then the username in an @iiitdmj.ac.in email,
+  then the exact name (flagged "matched by name only": check those first).
+- Names are never overwritten; an @iiitdmj.ac.in email is never replaced by a
+  personal one; a staff designation that gives module access is not assigned.
+- The status is recorded as a change dated the run day, so login follows it.
+- New accounts get an unusable password: set one with Reset Password.
+- SKIP lines need a decision (personal email, unknown gender, kind mismatch).
+
 ### Renaming the prod databases
 
 The ERP database `fusion_newui_prod` becomes `fusion_prod_academic` and the System Admin
