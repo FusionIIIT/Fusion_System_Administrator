@@ -94,7 +94,7 @@ const FacultyArchivePanel = ({ kind = "faculty" }) => {
   const filtered = useMemo(() => {
     const term = search.trim().toLowerCase();
     return rows.filter((r) => {
-      if (term && !`${r.full_name} ${r.username}`.toLowerCase().includes(term)) return false;
+      if (term && !`${r.full_name} ${r.username} ${r.pf_no || ""}`.toLowerCase().includes(term)) return false;
       if (filters.department && r.department !== filters.department) return false;
       if (filters.designation && !(r.designation || "").split(", ").includes(filters.designation)) return false;
       if (filters.status && r.status !== filters.status) return false;
@@ -173,7 +173,7 @@ const FacultyArchivePanel = ({ kind = "faculty" }) => {
           <Group justify="space-between" align="flex-end" wrap="wrap" gap="sm" mb="md">
             <Group gap="sm" wrap="wrap">
               <TextInput
-                placeholder="Search name or username"
+                placeholder="Search name, username or PF No."
                 leftSection={<FaSearch size={12} />}
                 value={search}
                 onChange={(e) => setSearch(e.currentTarget.value)}
@@ -235,6 +235,7 @@ const FacultyArchivePanel = ({ kind = "faculty" }) => {
                       </Table.Th>
                       <Table.Th>Name</Table.Th>
                       <Table.Th>Username</Table.Th>
+                      <Table.Th>PF No.</Table.Th>
                       <Table.Th>Department</Table.Th>
                       <Table.Th>Designation</Table.Th>
                       <Table.Th>Status</Table.Th>
@@ -257,6 +258,7 @@ const FacultyArchivePanel = ({ kind = "faculty" }) => {
                         </Table.Td>
                         <Table.Td>{r.full_name}</Table.Td>
                         <Table.Td>{r.username}</Table.Td>
+                        <Table.Td>{r.pf_no || "—"}</Table.Td>
                         <Table.Td>{r.department || "—"}</Table.Td>
                         <Table.Td>{r.designation || "—"}</Table.Td>
                         <Table.Td>

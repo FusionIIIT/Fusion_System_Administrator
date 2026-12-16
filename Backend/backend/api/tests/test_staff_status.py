@@ -88,3 +88,18 @@ class StaffStatusTests(TestCase):
         self.assertFalse(self.active(self.clerk))
         bad = client.get(reverse("faculty-status-list"), {"kind": "student"})
         self.assertEqual(bad.status_code, 400)
+
+
+class PfNumberOnArchiveTests(TestCase):
+    databases = {"default", "system_db"}
+
+    def test_archive_rows_carry_the_pf_number(self):
+        factory = ErpFactory(seed=22)
+        clerk = make(factory, "staff")
+        prof = make(factory, "faculty")
+        GlobalsExtrainfo.objects.filter(user_id=clerk.id).update(pf_no="1018")
+        staff_rows = archive.list_people("staff", False, {})["results"]
+        self.assertEqual(staff_rows[0]["pf_no"], "1018")
+        faculty_rows = archive.list_people("faculty", False, {})["results"]
+        self.assertEqual(faculty_rows[0]["username"], prof.username)
+        self.assertEqual(faculty_rows[0]["pf_no"], "")

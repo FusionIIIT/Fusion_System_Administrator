@@ -57,6 +57,7 @@ def _serialize_faculty(faculty, changes=(), today=None):
         "username": user.username,
         "full_name": f"{user.first_name} {user.last_name}".strip() or user.username,
         "email": user.email,
+        "pf_no": extra.pf_no or "",
         "department": extra.department.name if extra.department else "",
         "designation": ", ".join(_designations(user)),
         "gender": extra.sex,
