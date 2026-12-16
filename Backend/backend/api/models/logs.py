@@ -115,6 +115,7 @@ class HealthSnapshot(models.Model):
     sysadmin_backup_ok = models.BooleanField(default=False)
     nightly_backup_at = models.DateTimeField(null=True, blank=True)
     nightly_backup_state = models.CharField(max_length=12, default="unknown")
+    audit = models.JSONField(default=dict)  # api.logs.audit_source.audit_health()
 
     class Meta:
         db_table = "logs_health_snapshot"
@@ -131,3 +132,93 @@ class CollectorState(models.Model):
 
     class Meta:
         db_table = "logs_collector_state"
+
+
+ACTION_KIND_CHOICES = [("login", "Logged in"), ("login_failed", "Failed login"),
+                       ("logout", "Logged out"), ("write", "Change")]
+
+
+class UserAction(models.Model):
+    """One login, failed login, logout or write by a person (User activity tab).
+
+    From the apps' JSON action lines; never a request body. Kept AUDIT_RETENTION_DAYS.
+    """
+
+    ts = models.DateTimeField()
+    app = models.CharField(max_length=10, choices=APP_CHOICES)
+    kind = models.CharField(max_length=12, choices=ACTION_KIND_CHOICES)
+    user = models.CharField(max_length=150, blank=True, default="")
+    role = models.CharField(max_length=100, blank=True, default="")
+    role_verified = models.BooleanField(null=True, blank=True)
+    method = models.CharField(max_length=10, blank=True, default="")
+    path = models.CharField(max_length=2000, blank=True, default="")
+    path_pattern = models.CharField(max_length=500, blank=True, default="")
+    status = models.PositiveSmallIntegerField(null=True, blank=True)
+    ip = models.CharField(max_length=64, blank=True, default="")
+    request_id = models.CharField(max_length=64, blank=True, default="")
+    source_cursor = models.CharField(max_length=255, unique=True)
+
+    class Meta:
+        db_table = "logs_user_action"
+        ordering = ["-ts", "-id"]
+        indexes = [
+            models.Index(fields=["ts"], name="logs_action_ts_idx"),
+            models.Index(fields=["user", "ts"], name="logs_action_user_idx"),
+            models.Index(fields=["role", "ts"], name="logs_action_role_idx"),
+            models.Index(fields=["request_id"], name="logs_action_reqid_idx"),
+        ]
+
+
+class AuditChange(models.Model):
+    """One changed ERP row, copied from fusion_audit_staging by the collector.
+
+    hash = sha256(prev_hash + canonical row): editing or removing a row breaks
+    the chain (api.logs.audit_source.verify_chain). Kept AUDIT_RETENTION_DAYS,
+    then archived to AUDIT_ARCHIVE_DIR.
+    """
+
+    staging_id = models.BigIntegerField()
+    at = models.DateTimeField()
+    tbl = models.CharField(max_length=100)
+    op = models.CharField(max_length=1)
+    record_pk = models.CharField(max_length=64, null=True, blank=True)  # the row's id ("pk" in staging)
+    changes = models.JSONField(default=dict)
+    actor = models.CharField(max_length=150, null=True, blank=True)
+    role = models.CharField(max_length=100, null=True, blank=True)
+    role_verified = models.BooleanField(null=True, blank=True)
+    request_id = models.CharField(max_length=64, null=True, blank=True)
+    app = models.CharField(max_length=100, blank=True, default="")
+    db_user = models.CharField(max_length=100, blank=True, default="")
+    client_addr = models.CharField(max_length=64, null=True, blank=True)
+    txid = models.BigIntegerField()
+    prev_hash = models.CharField(max_length=64, blank=True, default="")
+    hash = models.CharField(max_length=64)
+
+    class Meta:
+        db_table = "logs_audit_change"
+        ordering = ["-at", "-id"]
+        constraints = [
+            models.UniqueConstraint(fields=["staging_id", "at", "txid"], name="logs_audit_staged_once"),
+        ]
+        indexes = [
+            models.Index(fields=["at"], name="logs_audit_at_idx"),
+            models.Index(fields=["tbl", "record_pk", "at"], name="logs_audit_record_idx"),
+            models.Index(fields=["actor", "at"], name="logs_audit_actor_idx"),
+            models.Index(fields=["request_id"], name="logs_audit_reqid_idx"),
+        ]
+
+
+class AuditSeal(models.Model):
+    """The chain's state at the end of one IST day, emailed off the server."""
+
+    day = models.DateField(unique=True)
+    first_id = models.BigIntegerField(null=True, blank=True)
+    last_id = models.BigIntegerField(null=True, blank=True)
+    count = models.PositiveIntegerField(default=0)
+    hash = models.CharField(max_length=64, blank=True, default="")
+    emailed_at = models.DateTimeField(null=True, blank=True)
+    email_error = models.CharField(max_length=300, blank=True, default="")
+
+    class Meta:
+        db_table = "logs_audit_seal"
+        ordering = ["-day"]

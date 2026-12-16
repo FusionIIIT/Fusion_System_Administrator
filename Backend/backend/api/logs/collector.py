@@ -12,6 +12,7 @@ from django.utils import timezone
 
 from ..models import CollectorState, HealthSnapshot, LogEvent, RequestLog
 from . import probes
+from .audit_source import AuditStagingSource, store_audit_rows
 from .ingest import ingest_events, ingest_requests
 from .parse import parse_journal_entry, parse_nginx_line
 from .probes import default_unit_runner
@@ -28,7 +29,8 @@ MAX_BACKOFF = 300
 
 def build_sources():
     return [JournalSource(list(settings.LOGS_JOURNAL_UNITS)),
-            NginxFileSource(settings.LOGS_NGINX_JSON_PATH)]
+            NginxFileSource(settings.LOGS_NGINX_JSON_PATH),
+            AuditStagingSource()]
 
 
 class Collector:
@@ -62,6 +64,8 @@ class Collector:
             items, position = source.read(state.position if state else {})
             if source.kind == "journal":
                 ingest_events([parse_journal_entry(e, self.unit_apps) for e in items])
+            elif source.kind == "audit":
+                store_audit_rows(items)
             else:
                 ingest_requests([parse_nginx_line(line) for line in items])
             CollectorState.objects.using(DB).update_or_create(name=source.name, defaults={"position": position})

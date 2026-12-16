@@ -4,7 +4,7 @@ import logging
 
 from django.db import InterfaceError, OperationalError, models, transaction
 
-from ..models import LogEvent, LogIssue, RequestLog
+from ..models import LogEvent, LogIssue, RequestLog, UserAction
 from .masking import mask_text, mask_url, path_pattern
 from .parse import fingerprint
 
@@ -75,8 +75,39 @@ def _store_row_by_row(store, rows, what):
     return stored
 
 
+def _is_log_line(row):
+    """Whether a row also belongs in LogEvent. Action lines are User activity only,
+    except warnings (failed logins: Security tab) and console logins (Admin activity)."""
+    if not row.get("action"):
+        return True
+    return row.get("logger") == "backend.auth" or row.get("level") not in ("debug", "info")
+
+
 def ingest_events(rows):
-    """Store new journal rows; group error rows into issues. Returns the number stored."""
+    """Store new journal rows; group error rows into issues; route action lines to
+    UserAction. Returns the number of log lines stored."""
+    rows = [r for r in rows if r]
+    ingest_actions([r for r in rows if r.get("action")])
+    return _ingest_log_lines([r for r in rows if _is_log_line(r)])
+
+
+def ingest_actions(rows):
+    """Store new User activity rows (logins, failed logins, logouts, writes)."""
+    new = _new_only(rows, "source_cursor", UserAction)
+    if not new:
+        return 0
+    objs = []
+    for row in new:
+        _strip_nul(row)
+        values = dict(row, kind=row["action"], path=mask_url(row.get("path") or ""))
+        if values["path"] and not values.get("path_pattern"):
+            values["path_pattern"] = path_pattern(values["path"])
+        objs.append(UserAction(**_fit(UserAction, values)))
+    UserAction.objects.using(DB).bulk_create(objs, ignore_conflicts=True, batch_size=500)
+    return len(objs)
+
+
+def _ingest_log_lines(rows):
     new = _new_only(rows, "source_cursor", LogEvent)
     if not new:
         return 0

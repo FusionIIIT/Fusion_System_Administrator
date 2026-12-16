@@ -20,7 +20,9 @@ _LIFECYCLE = {MSG_STARTED: "info", MSG_STOPPING: "warning", MSG_STOPPED: "warnin
 DEPLOY_UNITS = {"fusion-client-backend.service", "fusion-sysadmin.service"}
 
 # Info lines worth keeping: console logins feed Admin activity and Security.
-KEEP_INFO_LOGGERS = {"backend.auth"}
+# INFO lines kept: console logins (Admin activity) and the User activity lines.
+KEEP_INFO_LOGGERS = {"backend.auth", "applications.globals.auth", "applications.audit", "api.audit"}
+ACTION_KINDS = {"login", "login_failed", "logout", "write"}
 
 PLAIN_LOGGER = "stderr"
 _LEVELS = {"debug", "info", "warning", "error", "critical"}
@@ -138,6 +140,10 @@ def _from_json(data, base):
         request_id=str(data.get("request_id") or ""),
         exc_type=str(data.get("exc_type") or ""),
         traceback=mask_text(data.get("traceback")),
+        # User activity (ingest routes rows with an action to UserAction).
+        action=str(data.get("action") or "") if data.get("action") in ACTION_KINDS else "",
+        role=str(data.get("role") or "")[:100],
+        role_verified=data.get("role_verified") if isinstance(data.get("role_verified"), bool) else None,
     )
 
 

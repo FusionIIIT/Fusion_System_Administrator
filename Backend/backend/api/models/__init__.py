@@ -2,7 +2,8 @@ from .archive import ArchiveLog
 from .backups import BackupRecord, BackupSchedule, HealthCheck, RestoreRecord
 from .faculty_status import STATUS_CHOICES, FacultyStatusChange
 from .role_history_buffer import RoleHistoryRestoreBuffer
-from .logs import CollectorState, HealthSnapshot, LogEvent, LogIssue, RequestLog
+from .logs import (AuditChange, AuditSeal, CollectorState, HealthSnapshot, LogEvent, LogIssue,
+                   RequestLog, UserAction)
 from .batches import (
     BatchConfiguration,
     StudentBatchUpload,
@@ -29,6 +30,8 @@ from .erp import (
 
 __all__ = [
     "ArchiveLog",
+    "AuditChange",
+    "AuditSeal",
     "AuthUser",
     "Batch",
     "BatchConfiguration",
@@ -45,6 +48,7 @@ __all__ = [
     "GlobalsHoldsdesignation",
     "GlobalsModuleaccess",
     "LogEvent",
+    "UserAction",
     "LogIssue",
     "HealthCheck",
     "HealthSnapshot",
