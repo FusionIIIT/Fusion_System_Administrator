@@ -27,24 +27,45 @@ export const StatusBadge = ({ status, label }) => (
   </Badge>
 );
 
+/** Shown when the status and the account disagree. */
+export const MismatchBadge = ({ row }) => {
+  if (row.pending)
+    return (
+      <Badge color="yellow" variant="light" radius="sm" tt="none" style={{ minWidth: "max-content" }}
+        title="The status's date has come; login changes at the next run (00:05 IST or when the scheduler restarts).">
+        Not applied yet
+      </Badge>
+    );
+  if (row.in_line === false)
+    return (
+      <Badge color="orange" variant="light" radius="sm" tt="none" style={{ minWidth: "max-content" }}
+        title="Recorded before status decided login. Save the same status again to apply it, or set the right one.">
+        Login does not match
+      </Badge>
+    );
+  return null;
+};
+
 export const LoginBadge = ({ canLogin }) => (
   <Badge color={canLogin ? "green" : "red"} variant="dot" radius="sm" tt="none" style={{ minWidth: "max-content" }}>
     {canLogin ? "Can log in" : "Cut"}
   </Badge>
 );
 
-const effectLine = (status, date, count) => {
+const effectLine = (status, date, count, cutCount) => {
   if (!status) return null;
-  if (KEEPS_LOGIN.includes(status)) return { cuts: false, text: "Login stays on." };
-  const who = count === 1 ? "1 faculty member" : `${count} faculty`;
   const later = date && dayjs(date).startOf("day").isAfter(dayjs().startOf("day"));
-  return {
-    cuts: true,
-    text: later
-      ? `Login will be cut for ${who} on ${dayjs(date).format(DATE_FORMAT)}.`
-      : `Login will be cut for ${who} now.`,
-  };
+  const when = later ? ` on ${dayjs(date).format(DATE_FORMAT)}.` : " now.";
+  const people = (n) => (n === 1 ? "1 faculty member" : `${n} faculty`);
+  if (KEEPS_LOGIN.includes(status)) {
+    return cutCount
+      ? { cuts: false, text: `Login will be turned back on for ${people(cutCount)}${when}` }
+      : { cuts: false, text: "Login stays on." };
+  }
+  return { cuts: true, text: `Login will be cut for ${people(count)}${when}` };
 };
+
+const BACKDATED_NOTE = "Backdated: if a status with a later date is already recorded, that one still decides.";
 
 /**
  * Status, With effect from and Remarks, with what the change does to login.
@@ -52,7 +73,7 @@ const effectLine = (status, date, count) => {
  * { status, other_text, effective_from (YYYY-MM-DD), remarks } and returns a
  * promise; the form resets when it resolves.
  */
-const StatusChangeForm = ({ options, count = 1, initialStatus = null, onSubmit, onCancel, submitting }) => {
+const StatusChangeForm = ({ options, count = 1, cutCount = 0, initialStatus = null, onSubmit, onCancel, submitting }) => {
   const blank = { status: initialStatus, other_text: "", effective_from: new Date(), remarks: "" };
   const [form, setForm] = useState(blank);
   const [confirming, setConfirming] = useState(false);
@@ -69,7 +90,8 @@ const StatusChangeForm = ({ options, count = 1, initialStatus = null, onSubmit, 
   };
   const isOther = form.status === OTHER;
   const canSave = form.status && form.effective_from && (!isOther || form.other_text.trim()) && count > 0;
-  const effect = effectLine(form.status, form.effective_from, count);
+  const effect = effectLine(form.status, form.effective_from, count, cutCount);
+  const backdated = form.effective_from && dayjs(form.effective_from).startOf("day").isBefore(dayjs().startOf("day"));
 
   const submit = async () => {
     if (effect?.cuts && !confirming) {
@@ -125,6 +147,11 @@ const StatusChangeForm = ({ options, count = 1, initialStatus = null, onSubmit, 
       {effect && (
         <Alert color={effect.cuts ? "red" : "green"} variant="light" py="xs">
           <Text size="sm">{effect.text}</Text>
+          {backdated && (
+            <Text size="xs" c="dimmed" mt={4}>
+              {BACKDATED_NOTE}
+            </Text>
+          )}
         </Alert>
       )}
       <Group justify="flex-end">

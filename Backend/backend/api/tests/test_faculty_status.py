@@ -4,6 +4,7 @@ import datetime
 from unittest import mock
 from django.contrib.auth.models import User
 from django.test import TestCase
+from django.utils import timezone
 from django.urls import reverse
 from rest_framework.test import APITestCase
 
@@ -271,6 +272,90 @@ class StatusRuleTests(TestCase):
         self.assertEqual(svc.today_ist(evening_utc), datetime.date(2026, 12, 16))
 
 
+class ReviewFixTests(TestCase):
+    """Final review: what decides, what is reported, and mismatches shown."""
+    databases = {"default", "system_db"}
+
+    def setUp(self):
+        factory = ErpFactory(seed=10)
+        self.prof = make_faculty(factory).username
+
+    def change(self, status, date="2026-12-16"):
+        return svc.change_status([self.prof], status, "", date, "", "op", today=TODAY)
+
+    def set(self, status, date="2026-12-16"):
+        return svc.set_status(self.prof, status, "", date, "", "op", today=TODAY)
+
+    def active(self):
+        return AuthUser.objects.get(username=self.prof).is_active
+
+    def test_recut_after_restore_cuts_again(self):
+        self.change("RETIRED")
+        svc.restore([self.prof], "op", today=TODAY)
+        result = self.change("RETIRED")
+        self.assertFalse(self.active())
+        self.assertIn("Login cut", result["message"])
+        self.assertEqual(result["login"], "cut")
+
+    def test_restore_after_same_day_mistake_restores(self):
+        svc.restore([self.prof], "op", today=TODAY)
+        self.change("RETIRED")
+        result = svc.restore([self.prof], "op", today=TODAY)
+        self.assertTrue(self.active())
+        self.assertEqual(result["login"], "kept")
+        self.change("RETIRED")
+        self.set("IN_SERVICE")  # not refused: the deciding row is Retired
+        self.assertTrue(self.active())
+
+    def test_identical_to_deciding_row_still_refused(self):
+        self.set("ON_LIEN")
+        with self.assertRaises(ServiceError) as ctx:
+            self.set("ON_LIEN")
+        self.assertIn("already", ctx.exception.payload["message"])
+
+    def test_identical_upcoming_refused_and_not_duplicated_in_bulk(self):
+        self.set("RETIRED", date="2026-12-31")
+        with self.assertRaises(ServiceError):
+            self.set("RETIRED", date="2026-12-31")
+        self.change("RETIRED", date="2026-12-31")
+        self.assertEqual(FacultyStatusChange.objects.count(), 1)
+
+    def test_backdated_change_reports_what_happened(self):
+        self.set("IN_SERVICE")
+        result = self.set("RESIGNED", date="2026-12-01")
+        self.assertTrue(self.active())
+        self.assertEqual(result["login"], "kept")
+        self.assertNotIn("Login cut", result["message"])
+        self.assertIn("still decides", result["message"])
+        bulk = self.change("RETIRED", date="2026-12-02")
+        self.assertTrue(self.active())
+        self.assertEqual(bulk["login"], "kept")
+        self.assertIn("still decides", bulk["message"])
+
+    def test_identical_but_out_of_line_is_brought_in_line(self):
+        FacultyStatusChange.objects.create(username=self.prof, status="RETIRED", effective_from="2026-12-10",
+                                           applied_at=timezone.now())  # recorded under the old record-only rule
+        row = next(r for r in svc.list_faculty()["results"] if r["username"] == self.prof)
+        self.assertEqual((row["status"], row["can_login"], row["in_line"], row["pending"]),
+                         ("RETIRED", True, False, False))
+        result = self.set("RETIRED", date="2026-12-10")
+        self.assertFalse(self.active())
+        self.assertIn("Login cut", result["message"])
+        self.assertEqual(FacultyStatusChange.objects.count(), 1)
+
+    def test_usernames_must_be_a_list_of_names(self):
+        with self.assertRaises(ServiceError):
+            svc.change_status(self.prof, "RETIRED", "", "2026-12-16", "", "op", today=TODAY)
+        result = svc.change_status([{"x": 1}, self.prof], "RETIRED", "", "2026-12-16", "", "op", today=TODAY)
+        self.assertEqual((result["processed"], result["failed"]), ([self.prof], ["{'x': 1}"]))
+
+    def test_unapplied_current_row_is_pending(self):
+        FacultyStatusChange.objects.create(username=self.prof, status="RETIRED",
+                                           effective_from=svc.today_ist().isoformat())
+        row = next(r for r in svc.list_faculty()["results"] if r["username"] == self.prof)
+        self.assertEqual((row["status"], row["pending"], row["in_line"]), ("RETIRED", True, False))
+
+
 class ListTests(TestCase):
     databases = {"default", "system_db"}
 
@@ -397,6 +482,7 @@ class FacultyStatusJobTests(TestCase):
         fields = {f.name: str(f) for f in trigger.fields}
         self.assertEqual((fields["hour"], fields["minute"]), ("0", "5"))
         self.assertEqual(str(trigger.timezone), "Asia/Kolkata")
+        self.assertGreaterEqual(kwargs["misfire_grace_time"], 6 * 3600)
 
     def test_scheduler_service_catches_up_and_registers_at_start(self):
         import os
@@ -427,17 +513,17 @@ class FacultyStatusJobTests(TestCase):
 class MigrationTests(TestCase):
     databases = {"default", "system_db"}
 
-    def test_existing_rows_marked_applied(self):
+    def test_existing_rows_marked_applied_future_ones_left_upcoming(self):
         import importlib
 
         from django.apps import apps
 
-        for name in ("a1", "a2"):
-            FacultyStatusChange.objects.create(username=name, status="ON_LIEN",
-                                               effective_from="2026-07-01", applied_at=None)
+        today = svc.today_ist()
+        future = today + datetime.timedelta(days=10)
+        for name, when in (("a1", "2026-07-01"), ("a2", today.isoformat()), ("a3", future.isoformat())):
+            FacultyStatusChange.objects.create(username=name, status="ON_LIEN", effective_from=when, applied_at=None)
         migration = importlib.import_module("api.migrations.0013_facultystatuschange_applied_at")
         migration.mark_existing_applied(apps, None)
-        for row in FacultyStatusChange.objects.all():
-            self.assertIsNotNone(row.applied_at)
+        for row in FacultyStatusChange.objects.filter(username__in=["a1", "a2"]):
             self.assertEqual(row.applied_at, row.created_at)
-            self.assertIsNone(row.cancelled_at)
+        self.assertIsNone(FacultyStatusChange.objects.get(username="a3").applied_at)

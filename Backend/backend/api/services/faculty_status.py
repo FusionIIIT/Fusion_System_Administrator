@@ -86,6 +86,10 @@ def status_fields(user, extra, changes, today):
             "effective_from": upcoming.effective_from.isoformat(),
         } if upcoming else None,
         "can_login": can_login,
+        # The status says one thing and the account another: a change waiting
+        # for the scheduler, or a status recorded before status decided login.
+        "pending": bool(current and current.applied_at is None),
+        "in_line": (status in KEEPS_LOGIN) == can_login if current else True,
         "erp_status": extra.user_status or "",
     }
 
@@ -220,37 +224,80 @@ def apply_login(faculty, status, operator):
 def _bring_in_line(faculty, operator, today):
     """Apply the deciding due change and mark every due one applied.
 
-    Returns the deciding change, or None when nothing is due."""
+    Returns (deciding change or None, whether the account changed)."""
     username = faculty.id.user.username
     deciding = _current(username, today)
     if deciding is None:
-        return None
-    apply_login(faculty, deciding.status, operator)
+        return None, False
+    changed = apply_login(faculty, deciding.status, operator)
     _due(today).filter(username=username, applied_at__isnull=True).update(applied_at=timezone.now())
-    return deciding
+    return deciding, changed
 
 
-def _identical(username, status, other_text, when):
+def _same(change, status, other_text, when):
+    return change is not None and (change.status, change.other_text, change.effective_from) == (
+        status, other_text, when)
+
+
+def _identical_upcoming(username, status, other_text, when):
     return FacultyStatusChange.objects.filter(
-        username=username, status=status, other_text=other_text, effective_from=when, cancelled_at__isnull=True,
-    ).first()
+        username=username, status=status, other_text=other_text, effective_from=when,
+        cancelled_at__isnull=True, applied_at__isnull=True,
+    ).exists()
 
 
-def _record(faculty, status, other_text, when, remarks, operator, today):
-    """Save one change and, when its date has come, apply it. Returns (change, deciding)."""
+# Outcomes of saving one change for one person.
+SCHEDULED = "scheduled"    # dated after today: recorded, applied on its date
+APPLIED = "applied"        # recorded and it decides now
+OVERRIDDEN = "overridden"  # recorded, but a later-dated due change still decides
+DUPLICATE = "duplicate"    # same as what already decides (or is already scheduled); nothing to do
+FIXED = "fixed"            # same as what decides, but the account did not match: brought in line
+
+
+def _save_one(faculty, status, other_text, when, remarks, operator, today):
+    """Record one change for one person and apply it when due.
+
+    A change counts as already there only when it equals the change that
+    decides now (or, for a future date, an identical scheduled one); an older
+    identical row that a newer change has replaced does not count, so a
+    Retired, then Restore, then Retired again on the same day cuts login again.
+    Returns (outcome, deciding change or None, account changed)."""
     username = faculty.id.user.username
+    if when > today:
+        if _identical_upcoming(username, status, other_text, when):
+            return DUPLICATE, None, False
+        FacultyStatusChange.objects.create(
+            username=username, status=status, other_text=other_text, effective_from=when,
+            remarks=remarks, changed_by=operator or "",
+        )
+        return SCHEDULED, None, False
+    if _same(_current(username, today), status, other_text, when):
+        deciding, changed = _bring_in_line(faculty, operator, today)
+        return (FIXED if changed else DUPLICATE), deciding, changed
     change = FacultyStatusChange.objects.create(
         username=username, status=status, other_text=other_text, effective_from=when,
         remarks=remarks, changed_by=operator or "",
     )
-    deciding = _bring_in_line(faculty, operator, today) if when <= today else None
-    return change, deciding
+    deciding, changed = _bring_in_line(faculty, operator, today)
+    return (APPLIED if deciding.pk == change.pk else OVERRIDDEN), deciding, changed
 
 
-def _login_note(status, when, today):
-    if status in KEEPS_LOGIN:
-        return ""
-    return f" Login will be cut on {_show(when)}." if when > today else " Login cut."
+def _login_after(faculty):
+    user = faculty.id.user
+    user.refresh_from_db(fields=["is_active"])
+    return "kept" if user.is_active else "cut"
+
+
+def _due_note(login, changed):
+    if login == "cut":
+        return " Login cut."
+    return " Login back on." if changed else ""
+
+
+def _scheduled_note(status, when, login_now):
+    if status not in KEEPS_LOGIN:
+        return f" Login will be cut on {_show(when)}."
+    return f" Login back on from {_show(when)}." if login_now == "cut" else ""
 
 
 def set_status(username, status, other_text, effective_from, remarks, operator, today=None):
@@ -259,55 +306,77 @@ def set_status(username, status, other_text, effective_from, remarks, operator, 
     faculty = _find_faculty(username)
     user = faculty.id.user
 
-    existing = _identical(user.username, status, other_text, when)
-    if existing:
-        raise _bad(f"{user.username} is already {_label(existing)} from {_show(when)}.")
-
     with transaction.atomic(using="system_db"), transaction.atomic(using="default"):
-        change, deciding = _record(faculty, status, other_text, when, remarks, operator, today)
-    user.refresh_from_db()
+        outcome, deciding, changed = _save_one(faculty, status, other_text, when, remarks, operator, today)
+        if outcome == DUPLICATE:
+            label = LABELS[status] if status != OTHER else other_text
+            what = "already scheduled for" if when > today else "already"
+            raise _bad(f"{user.username} is {what} {label} from {_show(when)}.")
+
+    login = _login_after(faculty)
     faculty.id.refresh_from_db()
-    deciding_status = (deciding or change).status
+    label = LABELS[status] if status != OTHER else other_text
+    message = f"{_full_name(user)} marked {label} from {_show(when)}."
+    if outcome == SCHEDULED:
+        message += _scheduled_note(status, when, login)
+        login = "kept" if status in KEEPS_LOGIN else "cut"
+    else:
+        if outcome == OVERRIDDEN:
+            message += (f" Not applied: {_label(deciding)} from {_show(deciding.effective_from)}"
+                        " is later and still decides.")
+        message += _due_note(login, changed)
     changes = list(FacultyStatusChange.objects.filter(username=user.username))
     return {
         "success": True,
-        "message": f"{_full_name(user)} marked {_label(change)} from {_show(when)}."
-        + _login_note(change.status, when, today),
+        "message": message,
         "row": _row(faculty, changes, today),
-        "scheduled": when > today,
-        "login": "kept" if deciding_status in KEEPS_LOGIN else "cut",
+        "scheduled": outcome == SCHEDULED,
+        "login": login,
     }
 
 
 def change_status(usernames, status, other_text, effective_from, remarks, operator, today=None):
     """Record one status for several faculty. Unknown or non-faculty usernames
     are reported in ``failed``; the rest are still changed."""
-    if not usernames:
+    if not isinstance(usernames, (list, tuple)) or not usernames:
         raise _bad("No faculty selected.")
     status, other_text, when, remarks = _validate(status, other_text, effective_from, remarks)
     today = today or today_ist()
 
-    processed, failed = [], []
+    processed, failed, logins, overridden, turned_on = [], [], [], 0, 0
     with transaction.atomic(using="system_db"), transaction.atomic(using="default"):
         for uname in usernames:
             try:
-                faculty = _find_faculty(uname)
+                faculty = _find_faculty(uname if isinstance(uname, str) else "")
             except ServiceError:
-                failed.append(uname)
+                failed.append(str(uname))
                 continue
             canonical = faculty.id.user.username
             if canonical in processed:
                 continue
-            if _identical(canonical, status, other_text, when):
-                # Already recorded: no second row, but make sure the account matches.
-                if when <= today:
-                    _bring_in_line(faculty, operator, today)
-            else:
-                _record(faculty, status, other_text, when, remarks, operator, today)
+            outcome, _deciding, changed = _save_one(faculty, status, other_text, when, remarks, operator, today)
+            login = _login_after(faculty)
+            logins.append(login)
+            overridden += outcome == OVERRIDDEN
+            turned_on += changed and login == "kept"
             processed.append(canonical)
 
     label = LABELS[status] if status != OTHER else other_text
-    message = f"{len(processed)} faculty marked {label} from {_show(when)}." + _login_note(status, when, today)
+    message = f"{len(processed)} faculty marked {label} from {_show(when)}."
+    cut = logins.count("cut")
+    if when > today:
+        message += _scheduled_note(status, when, "cut" if cut else "kept")
+        login = "kept" if status in KEEPS_LOGIN else "cut"
+    else:
+        if overridden:
+            message += f" {overridden} not applied: a later status still decides."
+        if processed and cut == len(processed):
+            message += " Login cut."
+        elif cut:
+            message += f" Login cut for {cut}, on for {len(processed) - cut}."
+        elif turned_on:
+            message += " Login back on."
+        login = "cut" if processed and cut == len(processed) else ("kept" if not cut else "mixed")
     if failed:
         message += f" {len(failed)} not found or not faculty."
     return {
@@ -316,7 +385,7 @@ def change_status(usernames, status, other_text, effective_from, remarks, operat
         "processed": processed,
         "failed": failed,
         "scheduled": when > today,
-        "login": "kept" if status in KEEPS_LOGIN else "cut",
+        "login": login,
     }
 
 

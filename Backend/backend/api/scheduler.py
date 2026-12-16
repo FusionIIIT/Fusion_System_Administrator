@@ -376,6 +376,8 @@ def register_faculty_status_job(sched):
         CronTrigger(hour=0, minute=5, timezone=SCHEDULE_TZ),
         id=FACULTY_STATUS_JOB_ID,
         coalesce=True,
+        # A late wake-up (VM paused, busy box) must still run, not skip the day.
+        misfire_grace_time=6 * 3600,
         max_instances=1,
         replace_existing=True,
     )

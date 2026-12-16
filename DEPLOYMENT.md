@@ -139,8 +139,17 @@ marked alumni. A change dated in the future is applied on its date at **00:05 IS
    ```
 3. Optional, once: faculty archived earlier as "Alumni" still carry `ALUMNI` in the ERP.
    `2026-12-16-faculty-alumni-to-archived.sql` (kept with the other prod SQL) turns that
-   into `ARCHIVED`; login is not changed. It prints checks and waits for `COMMIT;`.
+   into `ARCHIVED`; login is not changed. Paste it into an open `psql` session on the ERP:
+   it starts with `BEGIN;`, prints NOTICE checks, refuses if any such account can still
+   log in, and leaves the transaction open for `COMMIT;` or `ROLLBACK;`.
    Until a real status is set they show as **Status not recorded** on Archive Faculty.
+4. Look for orange **Login does not match** badges on Faculty Status. Statuses recorded
+   before this change (when the page was record-only) did not touch login, so a
+   "Retired" may still be able to log in. Save that status again (same date) to apply it,
+   or set the right one. A yellow **Not applied yet** means the date has come and the
+   scheduler has not run yet (00:05 IST, or when `fusion-backup-scheduler` restarts).
+   Statuses recorded earlier with a date still ahead show as Upcoming with a Cancel link,
+   and are applied on their date unless cancelled.
 
 ### Role history (one-time install, then after manual restores)
 

@@ -19,7 +19,11 @@ import { FaSearch } from "react-icons/fa";
 import { notifications } from "@mantine/notifications";
 import { Select } from "../../components/HoverSelect/HoverSelect";
 import PageHeader from "../../components/PageHeader/PageHeader";
-import StatusChangeForm, { LoginBadge, StatusBadge } from "../../components/FacultyStatus/StatusChangeForm";
+import StatusChangeForm, {
+  LoginBadge,
+  MismatchBadge,
+  StatusBadge,
+} from "../../components/FacultyStatus/StatusChangeForm";
 import UpcomingNote from "../../components/FacultyStatus/UpcomingNote";
 import { NOT_RECORDED, errorMessage, showDate } from "../../components/FacultyStatus/status";
 import {
@@ -80,11 +84,13 @@ const StatusForm = ({ faculty, options, onSaved, onClose }) => {
         </Text>
         <StatusBadge status={faculty.status} label={faculty.status_label} />
         <LoginBadge canLogin={faculty.can_login} />
+        <MismatchBadge row={faculty} />
       </Group>
       <UpcomingNote upcoming={faculty.upcoming} onCancelled={refresh} />
       <StatusChangeForm
         options={options}
         initialStatus={faculty.status === NOT_RECORDED ? null : faculty.status}
+        cutCount={faculty.can_login ? 0 : 1}
         onSubmit={save}
         onCancel={onClose}
         submitting={saving}
@@ -280,7 +286,10 @@ const FacultyStatusPage = () => {
                       </Table.Td>
                       <Table.Td>{showDate(r.effective_from)}</Table.Td>
                       <Table.Td>
-                        <LoginBadge canLogin={r.can_login} />
+                        <Stack gap={2}>
+                          <LoginBadge canLogin={r.can_login} />
+                          <MismatchBadge row={r} />
+                        </Stack>
                       </Table.Td>
                       <Table.Td>{r.changed_by || "—"}</Table.Td>
                     </Table.Tr>

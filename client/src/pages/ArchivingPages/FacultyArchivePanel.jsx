@@ -18,7 +18,7 @@ import { FaExchangeAlt, FaSearch, FaUndo, FaUserCheck, FaUserSlash } from "react
 import { notifications } from "@mantine/notifications";
 import { Select } from "../../components/HoverSelect/HoverSelect";
 import PageHeader from "../../components/PageHeader/PageHeader";
-import StatusChangeForm, { StatusBadge } from "../../components/FacultyStatus/StatusChangeForm";
+import StatusChangeForm, { MismatchBadge, StatusBadge } from "../../components/FacultyStatus/StatusChangeForm";
 import UpcomingNote from "../../components/FacultyStatus/UpcomingNote";
 import { NOT_RECORDED, errorMessage, showDate } from "../../components/FacultyStatus/status";
 import { fetchArchiveList } from "../../api/Archive";
@@ -133,6 +133,7 @@ const FacultyArchivePanel = () => {
   };
 
   const count = selected.length;
+  const cutCount = lists.archived.filter((r) => selected.includes(r.username)).length;
 
   return (
     <Container size="xl">
@@ -242,7 +243,10 @@ const FacultyArchivePanel = () => {
                         <Table.Td>{r.department || "—"}</Table.Td>
                         <Table.Td>{r.designation || "—"}</Table.Td>
                         <Table.Td>
-                          <StatusBadge status={r.status} label={r.status_label} />
+                          <Group gap={4} wrap="nowrap">
+                            <StatusBadge status={r.status} label={r.status_label} />
+                            <MismatchBadge row={r} />
+                          </Group>
                         </Table.Td>
                         <Table.Td style={{ whiteSpace: "nowrap" }}>
                           {r.status === NOT_RECORDED ? "—" : showDate(r.effective_from)}
@@ -274,6 +278,7 @@ const FacultyArchivePanel = () => {
         <StatusChangeForm
           options={options}
           count={count}
+          cutCount={cutCount}
           onSubmit={change}
           onCancel={() => setDialog(null)}
           submitting={submitting}
