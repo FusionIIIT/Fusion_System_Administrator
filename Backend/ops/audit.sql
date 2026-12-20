@@ -82,7 +82,11 @@ INSERT INTO fusion_audit_exclude (pattern) VALUES
     ('fusion_audit_%'),
     ('apscheduler_%'),
     ('celery_%'),
-    ('django_celery_%')
+    ('django_celery_%'),
+    -- course feedback is anonymous: no record may tie answers (or a student's
+    -- saved draft) to the student
+    ('academic_procedures_feedbackresponse'),
+    ('academic_procedures_feedbackdraft')
 ON CONFLICT DO NOTHING;
 
 -- One value as it is stored in the audit. p_mode is the column's mask, or NULL.

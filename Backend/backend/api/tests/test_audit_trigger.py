@@ -141,6 +141,26 @@ class AuditTriggerTests(TestCase):
         self.assertIn("auth_user", self.attached)
         self.assertEqual(uncovered(), [])
 
+    def test_feedback_tables_are_not_audited(self):
+        # Course feedback is anonymous: no audit row may tie an answer, or a
+        # saved draft, to the student who wrote it.
+        self.sql("CREATE TABLE academic_procedures_feedbackresponse (id serial PRIMARY KEY, note text)")
+        self.sql("CREATE TABLE academic_procedures_feedbackdraft (id serial PRIMARY KEY, note text)")
+        # A trigger attached before the table was excluded is taken off.
+        self.sql("CREATE TRIGGER fusion_audit_trg AFTER INSERT OR UPDATE OR DELETE "
+                 "ON academic_procedures_feedbackresponse "
+                 "FOR EACH ROW EXECUTE PROCEDURE fusion_audit_fn('id')")
+        self.sql("CREATE TRIGGER fusion_audit_truncate_trg AFTER TRUNCATE "
+                 "ON academic_procedures_feedbackresponse "
+                 "FOR EACH STATEMENT EXECUTE PROCEDURE fusion_audit_truncate_fn()")
+        install()
+        attach_all()
+        self.sql("INSERT INTO academic_procedures_feedbackresponse (note) VALUES ('Good')")
+        self.sql("INSERT INTO academic_procedures_feedbackdraft (note) VALUES ('Good')")
+        self.sql("TRUNCATE academic_procedures_feedbackresponse")
+        self.assertEqual(self.staging(), [])
+        self.assertEqual(uncovered(), [])
+
     def test_context_settings_recorded(self):
         user = self.factory.account()
         self.mark = self._max_id()

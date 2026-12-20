@@ -24,6 +24,17 @@ SELECT t.table_name
  ORDER BY t.table_name
 """
 
+# Excluded public tables that still carry a trigger (attached before the exclusion).
+_EXCLUDED_WITH_TRIGGER = """
+SELECT DISTINCT c.relname
+  FROM pg_trigger g
+  JOIN pg_class c ON c.oid = g.tgrelid
+  JOIN pg_namespace n ON n.oid = c.relnamespace
+ WHERE n.nspname = 'public' AND g.tgname IN (%s, %s)
+   AND EXISTS (SELECT 1 FROM fusion_audit_exclude e WHERE c.relname LIKE e.pattern)
+ ORDER BY c.relname
+"""
+
 _HAS_TRIGGER = """
 SELECT 1 FROM pg_trigger
  WHERE tgname = %s AND tgrelid = quote_ident(%s)::regclass
@@ -113,6 +124,21 @@ def _attach(cursor, table, keys):
     return added
 
 
+def detach_excluded(using="default"):
+    """Take both triggers off every excluded table that still has one. Returns those tables."""
+    conn = connections[using]
+    with conn.cursor() as cursor:
+        cursor.execute(_EXCLUDED_WITH_TRIGGER, [ROW_TRIGGER, TRUNCATE_TRIGGER])
+        tables = [r[0] for r in cursor.fetchall()]
+    for table in tables:
+        with transaction.atomic(using=using), conn.cursor() as cursor:
+            cursor.execute("SET LOCAL lock_timeout = '5s'")
+            quoted = _ident(table)
+            cursor.execute(f"DROP TRIGGER IF EXISTS {ROW_TRIGGER} ON {quoted}")
+            cursor.execute(f"DROP TRIGGER IF EXISTS {TRUNCATE_TRIGGER} ON {quoted}")
+    return tables
+
+
 def attach_all(using="default"):
     """Attach the audit triggers to every table that lacks them. Returns the tables newly attached.
 
@@ -121,6 +147,7 @@ def attach_all(using="default"):
     """
     conn = connections[using]
     newly = []
+    detach_excluded(using)
     with conn.cursor() as cursor:
         _mask_bytea_columns(cursor)
         tables = _candidates(cursor)
